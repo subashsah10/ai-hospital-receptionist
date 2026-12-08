@@ -15,6 +15,19 @@ class Settings(BaseSettings):
     database_url: str
     test_database_url: str = ""
     redis_url: str = "redis://127.0.0.1:6379/0"
+    qdrant_url: str = "http://127.0.0.1:6333"
+
+    llm_provider: Literal["gemini", "sarvam"] = "gemini"
+    sarvam_api_key: SecretStr = SecretStr("")
+    sarvam_llm_model: str = "sarvam-105b-conversations"
+    sarvam_llm_rpm: int = 55  # the pay-as-you-go plan allows 60
+
+    gemini_api_key: SecretStr = SecretStr("")
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_backup_model: str = "gemini-3.1-flash-lite"  # empty turns the backup off
+    gemini_backup_after_s: float = 2.5  # ask the backup too if the main model is this slow
+    gemini_rpm: int = 14  # per model; the free tier allowed 15 a minute when checked
+    gemini_max_wait_s: float = 2.0  # how long a live caller may wait for quota; evals raise this
 
     phone_hmac_key: SecretStr = Field(min_length=32)
     otp_hmac_key: SecretStr = Field(min_length=32)

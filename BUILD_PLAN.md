@@ -6,10 +6,29 @@
 |---|---|
 | Day 0 | DONE; Hinglish with a real voice still to be tested |
 | Phase 1 | DONE, approved 8 Dec |
-| Phase 2 | IN PROGRESS |
+| Phase 2 | DONE; STOP 2 decisions delegated by the team on 8 Dec. LLM reliability work continues before Phase 3 |
 | Phases 3-4 | Not started; each needs the previous STOP approved |
 
 Day 0 results are recorded at the end of this file.
+
+## Round 2 scope lock (8 Dec 2026)
+
+Target: a demo-ready prototype by the end of 9 Dec, for the online evaluation on 13-14 Dec. Build and verify only Phases 1-4 below:
+
+- Booking core, mock HIS, safety and privacy layer (done)
+- 3 journeys in text, grounded knowledge, and exactly the 23 scenarios listed in Phase 2
+- Live browser voice, `/call` and a lean `/dashboard`
+- 3 live voice journeys, a starter evaluation report with measured voice latency, and 3 short docs
+
+LiveKit stays native on Windows. The scope message listed it under Docker, but that setup failed on Day 0 (see the results below).
+
+### Deferred to Round 3 (do not build now)
+
+- The other 32 of the 55 eval scenarios in `PROJECT_SPEC.md`
+- Real SMS/WhatsApp, a companion channel, PSTN/SIP telephony
+- Analytics charts, no-show heatmaps, heavy dashboard styling or filters, a live TTS comparison
+- Database roles, column encryption, automated retention
+- Proactive outbound calls
 
 ## Context
 
@@ -144,13 +163,9 @@ Required tests:
 
 **STOP 4:** demo-ready.
 
-### After 9 Dec
-
-The other 33 scenarios, 30+ timed voice turns, database permission hardening, the companion channel and analytics.
-
 ## If we fall behind
 
-Cut in this order: audit-log filters, dashboard polish, the live TTS comparison, then eval scenarios beyond the 3 journeys and the safety set. **Never cut** the safety gate, booking transactions, verification, masking or live voice.
+Cut in this order: dashboard polish, then eval scenarios beyond the 3 journeys and the safety set. **Never cut** the safety gate, booking transactions, verification, masking or live voice.
 
 ## Main risks
 
@@ -231,3 +246,16 @@ Red-flag gate (`eval/score_safety.py`). Phrases are model-written, not from real
 - A Hindi speaker must review the phrase rules and `eval/safety_phrases.json`.
 - The team must approve the emergency and helpline wording before it is spoken to callers.
 - A partial red flag with no final transcript escalates after 4 seconds (`safety_hold_timeout_s`).
+
+## Phase 2 results (8 Dec 2026)
+
+- `pytest`: 242 passed, 0 failed, 0 skipped, against real PostgreSQL. The model is scripted in these tests.
+- Full 23-scenario eval with real Gemini (`gemini-3.5-flash-lite`, backup `gemini-3.1-flash-lite`):
+
+| Run | Passed | File |
+|---|---|---|
+| 19:34, before the outage-history fix | 12/23 | `eval/results_run1_gemini_outage.json` |
+| 19:44, after the fix | 19/23 (failed: B01, B03, R09, A07) | `eval/results.json` |
+
+- Every failed scenario in both runs had at least one turn with no answer from either Gemini model (timeouts and 503s). The fix and normal variation in Gemini both changed between runs, so the improvement cannot be credited to the fix alone.
+- LLM time per turn in the second run, text only: median 4.6 s, p95 11.4 s over 75 turns. This is not voice latency, but it already exceeds the 1.5 s voice target.

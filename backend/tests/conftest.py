@@ -3,24 +3,18 @@
 The test database is dropped and recreated on every run; its name must end in _test.
 """
 
-import asyncio
 import logging
 import os
 import uuid
 
 os.environ["APP_ENV"] = "test"
 
-import asyncpg
 import httpx
 import pytest
-from alembic import command
-from alembic.config import Config
 from sqlalchemy import text
-from sqlalchemy.engine import make_url
 
-from app.config import ROOT, get_settings
-from app.db.seed import seed
-from app.db.session import make_engine, make_sessionmaker
+from app.config import get_settings
+from app.db.testing import rebuild
 from app.main import create_app
 from app.mock_his import faults
 
@@ -30,29 +24,7 @@ HIS = "/api/his/v1"
 @pytest.fixture(scope="session")
 def db_url():
     url = get_settings().test_database_url
-    parsed = make_url(url)
-    assert parsed.database.endswith("_test"), "refusing to reset a database not named *_test"
-
-    async def recreate():
-        conn = await asyncpg.connect(
-            host=parsed.host, port=parsed.port, user=parsed.username, password=parsed.password, database="postgres"
-        )
-        await conn.execute(f'DROP DATABASE IF EXISTS "{parsed.database}" WITH (FORCE)')
-        await conn.execute(f'CREATE DATABASE "{parsed.database}"')
-        await conn.close()
-
-    asyncio.run(recreate())
-    cfg = Config(str(ROOT / "backend" / "alembic.ini"))
-    cfg.attributes["url"] = url
-    command.upgrade(cfg, "head")
-
-    async def fill():
-        engine = make_engine(url)
-        async with make_sessionmaker(engine)() as db:
-            await seed(db, days=10)
-        await engine.dispose()
-
-    asyncio.run(fill())
+    rebuild(url)
     return url
 
 

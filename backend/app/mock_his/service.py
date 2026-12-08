@@ -29,20 +29,13 @@ from app.db.models import (
 )
 from app.safety.red_flag_gate import Decision, Urgency, evaluate, parse_yes_no
 from app.security import otp_matches, phone_hmac
+from app.state_machine.journey import move, move_for_identity
 
 from . import faults
 from .errors import HISError
 from .safety_service import assert_mutations_allowed, escalate_locked, invalidate_pending, lock_journey, now
 
 IST = ZoneInfo("Asia/Kolkata")
-
-
-def _set_stage(db: AsyncSession, journey: Journey, stage: Stage) -> None:
-    if journey.stage != stage:
-        audit.record(
-            db, "STAGE_CHANGED", Actor.DETERMINISTIC_RULE, journey.id, from_stage=journey.stage, to_stage=stage
-        )
-        journey.stage = stage
 
 
 def _require_verified(journey: Journey) -> uuid.UUID:
@@ -102,7 +95,7 @@ async def register(
     journey.verified_until = now() + timedelta(seconds=get_settings().verification_ttl_s)
     audit.record(db, "CONSENT_RECORDED", Actor.AI, journey_id, consent_version=consent_version, granted=True)
     audit.record(db, "PATIENT_REGISTERED", Actor.AI, journey_id)
-    _set_stage(db, journey, Stage.PRE_VISIT_INTAKE)
+    move(db, journey, Stage.PRE_VISIT_INTAKE)
     await db.commit()
     return patient
 
@@ -138,7 +131,7 @@ async def challenge(
     audit.record(
         db, "VERIFICATION_CHALLENGE_SENT", Actor.DETERMINISTIC_RULE, journey_id, challenge_id=ch.id, simulated=True
     )
-    _set_stage(db, journey, Stage.VERIFYING_OR_REGISTERING)
+    move_for_identity(db, journey, Stage.VERIFYING_OR_REGISTERING)
     await db.commit()
     return ch
 
@@ -157,7 +150,7 @@ async def verify(db: AsyncSession, journey_id: uuid.UUID, challenge_id: uuid.UUI
         ch.status = "PASSED"
         journey.patient_id = ch.patient_id
         journey.verified_until = now() + timedelta(seconds=s.verification_ttl_s)
-        _set_stage(db, journey, Stage.PRE_VISIT_INTAKE)
+        move_for_identity(db, journey, Stage.PRE_VISIT_INTAKE)
     elif ch.attempts >= s.otp_max_attempts:
         ch.status = "FAILED"
     audit.record(
@@ -205,7 +198,7 @@ async def propose(
         db, "ACTION_PROPOSED", Actor.AI, journey_id, pending_action_id=action.id, kind=action.kind,
         slot_id=slot.id, doctor_id=doctor.id, starts_at=slot.starts_at, appointment_id=appointment_id,
     )
-    _set_stage(db, journey, Stage.APPOINTMENT_ORCHESTRATION)
+    move(db, journey, Stage.APPOINTMENT_ORCHESTRATION)
     await db.commit()
     local = slot.starts_at.astimezone(IST)
     when = f"{local:%A}, {local.day} {local:%B} at {local.hour % 12 or 12}:{local:%M %p}"
@@ -306,7 +299,7 @@ async def _finish(
     db: AsyncSession, journey: Journey, action: PendingAction, scope: str, key: str, body: dict[str, Any]
 ) -> None:
     action.status = "CONSUMED"
-    _set_stage(db, journey, Stage.CONFIRMED_AND_PREPPED)
+    move(db, journey, Stage.CONFIRMED_AND_PREPPED)
     rec = await db.get_one(IdempotencyRecord, (scope, key))
     rec.response = body
     try:

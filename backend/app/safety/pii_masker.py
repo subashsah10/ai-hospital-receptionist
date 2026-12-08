@@ -109,6 +109,9 @@ ALLOWED_FIELDS: dict[str, Callable[[Any], Any]] = {
     "department_id": _int,
     "attempts_left": _int,
     "duration_ms": _int,
+    "token_number": _int,
+    "patients_ahead": _int,
+    "count": _int,
     "status_code": _int,
     "version": _int,
     "starts_at": _time,
@@ -127,6 +130,10 @@ ALLOWED_FIELDS: dict[str, Callable[[Any], Any]] = {
     "language": _code,
     "consent_version": _code,
     "doc_id": _code,
+    "tool": _code,
+    "source": _code,
+    "llm_ms": _int,
+    "actor_role": _code,
     "simulated": _bool,
     "is_partial": _bool,
     "verified": _bool,
@@ -166,6 +173,7 @@ def install_log_masking(level: int = logging.INFO) -> None:
     root.setLevel(level)
     if not root.handlers:
         root.addHandler(logging.StreamHandler())
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     for name in (None, "uvicorn", "uvicorn.error", "uvicorn.access"):
         for handler in logging.getLogger(name).handlers:
             handler.setFormatter(formatter)

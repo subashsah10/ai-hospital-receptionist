@@ -75,6 +75,7 @@ class Journey(Base):
     safety_category: Mapped[str | None] = mapped_column(String(40))
     safety_since: Mapped[datetime | None]
     created_at: Mapped[datetime] = _now()
+    language: Mapped[str] = mapped_column(String(8), default="en-IN", server_default="en-IN")
     __mapper_args__ = {"version_id_col": version}
 
 
@@ -126,6 +127,7 @@ class Appointment(Base):
     journey_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("journeys.id"), index=True)
     slot_id: Mapped[int] = mapped_column(ForeignKey("slots.id"))
     status: Mapped[str] = mapped_column(String(16), default="BOOKED")
+    token_number: Mapped[int | None]  # set at check-in
     created_at: Mapped[datetime] = _now()
 
 
@@ -184,6 +186,46 @@ class Escalation(Base):
     ack_deadline: Mapped[datetime]
     acknowledged_at: Mapped[datetime | None]
     closed_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = _now()
+
+
+class Bill(Base):
+    __tablename__ = "bills"
+    __table_args__ = (
+        CheckConstraint(_in("status", "DUE PAID"), name="ck_bill_status"),
+        UniqueConstraint("patient_id", "description", name="uq_bill"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    patient_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("patients.id"))
+    description: Mapped[str] = mapped_column(String(80))
+    amount_inr: Mapped[int]
+    status: Mapped[str] = mapped_column(String(8))
+
+
+class Report(Base):
+    """Readiness only. Results are deliberately not stored, so they cannot be read out or interpreted."""
+
+    __tablename__ = "reports"
+    __table_args__ = (
+        CheckConstraint(_in("status", "PROCESSING READY"), name="ck_report_status"),
+        UniqueConstraint("patient_id", "name", name="uq_report"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    patient_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("patients.id"))
+    name: Mapped[str] = mapped_column(String(80))
+    status: Mapped[str] = mapped_column(String(16))
+
+
+class Notification(Base):
+    """Simulated outbox. Nothing here is ever sent."""
+
+    __tablename__ = "notifications"
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    journey_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("journeys.id"), index=True)
+    patient_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("patients.id"))
+    kind: Mapped[str] = mapped_column(String(32))
+    body: Mapped[str] = mapped_column(String(500))
+    label: Mapped[str] = mapped_column(String(16), default="SIMULATED")
     created_at: Mapped[datetime] = _now()
 
 

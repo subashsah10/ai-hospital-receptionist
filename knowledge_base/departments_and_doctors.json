@@ -1,0 +1,10 @@
+{
+  "status": "SYNTHETIC DEMO CONTENT, approved for the prototype only",
+  "version": "1.0",
+  "entries": [
+    {"doc_id": "DEPT-001", "title": "General Medicine", "text": "General Medicine sees adults for common problems such as fever, cough, stomach problems and general check-ups. Doctors: Dr. Demo Meera Iyer and Dr. Demo Arjun Rao."},
+    {"doc_id": "DEPT-002", "title": "Cardiology", "text": "Cardiology is the heart department. Doctor: Dr. Demo Kavita Menon."},
+    {"doc_id": "DEPT-003", "title": "Orthopaedics", "text": "Orthopaedics sees patients for bones, joints, back, knee and shoulder problems. Doctor: Dr. Demo Sanjay Kulkarni."},
+    {"doc_id": "DEPT-004", "title": "Radiology", "text": "Radiology does X-rays and ultrasound scans. Doctor: Dr. Demo Farah Khan."}
+  ]
+}

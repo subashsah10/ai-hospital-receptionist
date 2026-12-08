@@ -17,7 +17,8 @@ POINTS = frozenset(
     {
         "patients.lookup", "patients.register", "verification.challenge", "verification.verify",
         "departments.list", "doctors.availability", "actions.propose", "actions.confirm",
-        "appointments.book", "appointments.reschedule",
+        "appointments.book", "appointments.reschedule", "appointments.list", "appointments.advance",
+        "queue.status", "billing.status", "reports.status", "notifications.send",
         "book.mid_write", "reschedule.mid_write",
     }
 )  # escalation and safety endpoints are deliberately not faultable

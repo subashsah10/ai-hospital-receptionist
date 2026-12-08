@@ -7,11 +7,12 @@ import asyncio
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.db.models import Department, Doctor, Patient, Slot
+from app.db.models import Bill, Department, Doctor, Patient, Report, Slot
 from app.db.session import make_engine, make_sessionmaker
 from app.security import phone_hmac
 
@@ -50,6 +51,24 @@ async def seed(db: AsyncSession, days: int = 7) -> None:
         [
             dict(uhid=u, full_name=n, phone_hmac=phone_hmac(p), year_of_birth=y, language=lang)
             for u, n, p, y, lang in PATIENTS
+        ],
+    )
+    ids = dict((await db.execute(select(Patient.uhid, Patient.id))).all())
+    first, second = ids["UHID-DEMO-0001"], ids["UHID-DEMO-0002"]
+    await add(
+        Bill,
+        [
+            dict(patient_id=first, description="General Medicine consultation", amount_inr=600, status="PAID"),
+            dict(patient_id=first, description="Ultrasound abdomen", amount_inr=1400, status="DUE"),
+            dict(patient_id=second, description="Cardiology consultation", amount_inr=900, status="DUE"),
+        ],
+    )
+    await add(
+        Report,
+        [
+            dict(patient_id=first, name="Complete blood count", status="READY"),
+            dict(patient_id=first, name="Ultrasound abdomen", status="PROCESSING"),
+            dict(patient_id=second, name="Lipid profile", status="READY"),
         ],
     )
     today = datetime.now(IST).date()

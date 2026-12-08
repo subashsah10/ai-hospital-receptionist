@@ -10,11 +10,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
-from app.db.models import Department, Escalation, Journey, VerificationChallenge
+from app.db.models import Department, Escalation, Journey, Notification, VerificationChallenge
 from app.safety.red_flag_gate import Category, Decision, Urgency
 from app.security import normalise_phone, otp_code, require_service, require_staff
 
-from . import faults, safety_service, service
+from . import faults, safety_service, service, visit_service
 from .errors import HISError
 from .safety_service import now
 
@@ -112,6 +112,18 @@ class HandoffIn(In):
     summary: str = Field("", max_length=500)
 
 
+class ConsentIn(In):
+    journey_id: uuid.UUID
+    granted: Literal[True]
+    version: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9.-]{0,23}$")
+
+
+class NotifyIn(In):
+    journey_id: uuid.UUID
+    appointment_id: uuid.UUID
+    kind: Literal["APPOINTMENT_CONFIRMATION", "POST_VISIT_FOLLOWUP"]
+
+
 class FaultIn(In):
     point: str
     mode: faults.Mode = "error"
@@ -161,6 +173,7 @@ async def get_journey(journey_id: uuid.UUID, db: DB):
         raise HISError(404, "JOURNEY_NOT_FOUND")
     return {
         "journey_id": j.id, "stage": j.stage, "version": j.version, "safety_state": j.safety_state,
+        "patient_id": j.patient_id,
         "verified": bool(j.verified_until and j.verified_until > now()),
         "urgent_escalation_active": await safety_service.open_urgent(db, j.id) is not None,
     }
@@ -276,6 +289,61 @@ async def reschedule(appointment_id: uuid.UUID, body: CommitIn, key: IdemKey, db
         db, body.journey_id, appointment_id, body.pending_action_id, body.latest_utterance, key
     )
     return {**result, "replayed": replayed}
+
+
+# --- visit, billing, reports, notifications ----------------------------------
+
+
+@router.get("/appointments", dependencies=[fault("appointments.list")])
+async def appointments(journey_id: uuid.UUID, db: DB):
+    """The verified patient's own appointments."""
+    return await visit_service.list_appointments(db, journey_id)
+
+
+@router.get("/queue/status/{appointment_id}", dependencies=[fault("queue.status")])
+async def queue_status(appointment_id: uuid.UUID, journey_id: uuid.UUID, db: DB):
+    return await visit_service.queue_status(db, journey_id, appointment_id)
+
+
+@router.get("/billing/status/{patient_id}", dependencies=[fault("billing.status")])
+async def billing_status(patient_id: uuid.UUID, journey_id: uuid.UUID, db: DB):
+    await visit_service.require_self(db, journey_id, patient_id)
+    return await visit_service.billing(db, patient_id)
+
+
+@router.get("/reports/status/{patient_id}", dependencies=[fault("reports.status")])
+async def report_status(patient_id: uuid.UUID, journey_id: uuid.UUID, db: DB):
+    """Readiness only. Results are not stored in this system."""
+    await visit_service.require_self(db, journey_id, patient_id)
+    return await visit_service.reports(db, patient_id)
+
+
+@router.post("/consents/notifications", status_code=201)
+async def notification_consent(body: ConsentIn, db: DB):
+    await visit_service.grant_notifications(db, body.journey_id, body.version)
+    return {"granted": True, "version": body.version}
+
+
+@router.post("/notifications/send", status_code=201)
+async def send_notification(body: NotifyIn, key: IdemKey, db: DB):
+    """Stores a message in the simulated outbox. Nothing is sent to anyone."""
+    out, replayed = await visit_service.notify(db, body.journey_id, body.appointment_id, body.kind, key)
+    return {**out, "replayed": replayed}
+
+
+@router.get("/notifications")
+async def notifications(journey_id: uuid.UUID, db: DB):
+    rows = await db.scalars(
+        select(Notification).where(Notification.journey_id == journey_id).order_by(Notification.created_at)
+    )
+    return [{"notification_id": n.id, "label": n.label, "kind": n.kind, "body": n.body} for n in rows]
+
+
+@staff.post("/appointments/{appointment_id}/advance-stage", dependencies=[fault("appointments.advance")])
+async def advance_stage(appointment_id: uuid.UUID, db: DB):
+    """Simulates the visit: check-in with a token, then visit complete."""
+    a = await visit_service.advance(db, appointment_id)
+    return {"appointment_id": a.id, "status": a.status, "token_number": a.token_number, "simulated": True}
 
 
 # --- escalation --------------------------------------------------------------
