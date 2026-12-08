@@ -110,6 +110,21 @@ T: dict[str, dict[str, str]] = {
         "en": "Your appointment is now with {doctor} on {when}. Please arrive 15 minutes early. May I send you a simulated text message with the details?",
         "hi": "आपका अपॉइंटमेंट अब {doctor} के साथ {when} पर है। कृपया 15 मिनट पहले आएं। क्या मैं इसकी जानकारी का सिम्युलेटेड मैसेज भेजूं?",
     },
+    "offer": {
+        "en": "I have {doctor} on {day} at {times}. Which time would you like?",
+        "hi": "{doctor} के साथ {day} को {times} का समय खाली है। आपको कौन सा समय चाहिए?",
+    },
+    "offer_one": {
+        "en": "I have {doctor} on {day} at {times}. Would you like that time?",
+        "hi": "{doctor} के साथ {day} को {times} का समय खाली है। क्या यह समय ठीक है?",
+    },
+    "no_slots": {"en": "I have no free times then. Which other day would suit you?", "hi": "उस समय कोई अपॉइंटमेंट खाली नहीं है। और कौन सा दिन ठीक रहेगा?"},
+    "other_doctor": {"en": "That doctor has no free time then.", "hi": "उस समय वह डॉक्टर उपलब्ध नहीं हैं।"},
+    "other_time": {"en": "Nothing is free at the time you asked for.", "hi": "आपके बताए समय पर कुछ खाली नहीं है।"},
+    "not_found": {
+        "en": "I could not find a record for you. If you are new here, please tell me your full name and year of birth.",
+        "hi": "मुझे आपका रिकॉर्ड नहीं मिला। अगर आप नए हैं, तो कृपया अपना पूरा नाम और जन्म का साल बताइए।",
+    },
     "not_booked": {"en": "All right, I have not booked or changed anything. What would you like instead?", "hi": "ठीक है, मैंने कुछ बुक या बदला नहीं है। आप क्या चाहेंगे?"},
     "slot_gone": {
         "en": "I am sorry, that time was just taken, so nothing has been booked or changed. Shall I look for another time?",
@@ -166,11 +181,26 @@ def say(key: str, lang: str, **values: object) -> str:
     return T[key][lang].format(**values) if values else T[key][lang]
 
 
-def when(starts_at: str, lang: str) -> str:
+def day_of(starts_at: str, lang: str) -> str:
+    t = datetime.fromisoformat(starts_at).astimezone(IST)
+    if lang == "hi":
+        return f"{_DAYS[t.weekday()]}, {t.day} {_MONTHS[t.month - 1]}"
+    return f"{t:%A}, {t.day} {t:%B}"
+
+
+def clock(starts_at: str, lang: str) -> str:
     t = datetime.fromisoformat(starts_at).astimezone(IST)
     minutes = f":{t:%M}" if t.minute else ""
     if lang == "hi":
         part = "सुबह" if t.hour < 12 else "दोपहर" if t.hour < 16 else "शाम"
-        clock = f"{t.hour % 12 or 12}{minutes} बजे"
-        return f"{_DAYS[t.weekday()]}, {t.day} {_MONTHS[t.month - 1]} को {part} {clock}"
-    return f"{t:%A}, {t.day} {t:%B} at {t.hour % 12 or 12}{minutes} {t:%p}"
+        return f"{part} {t.hour % 12 or 12}{minutes} बजे"
+    return f"{t.hour % 12 or 12}{minutes} {t:%p}"
+
+
+def when(starts_at: str, lang: str) -> str:
+    return f"{day_of(starts_at, lang)} {'को' if lang == 'hi' else 'at'} {clock(starts_at, lang)}"
+
+
+def either(items: list[str], lang: str) -> str:
+    """'a, b or c'"""
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} {'या' if lang == 'hi' else 'or'} {items[-1]}"

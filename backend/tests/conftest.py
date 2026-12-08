@@ -14,7 +14,7 @@ import pytest
 from sqlalchemy import text
 
 from app.config import get_settings
-from app.db.testing import rebuild
+from app.db.testing import clean_redis, rebuild
 from app.main import create_app
 from app.mock_his import faults
 
@@ -107,7 +107,7 @@ class Api:
 
 async def _api(db_url, redis_url=None):
     faults.clear()
-    app = create_app(db_url, redis_url, sweep=False)
+    app = create_app(db_url, redis_url or clean_redis(15), sweep=False)
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:

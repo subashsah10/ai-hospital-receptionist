@@ -3,13 +3,28 @@
 import asyncio
 
 import asyncpg
+import redis
 from alembic import command
 from alembic.config import Config
 from sqlalchemy.engine import make_url
 
-from app.config import ROOT
+from app.config import ROOT, get_settings
 from app.db.seed import seed
 from app.db.session import make_engine, make_sessionmaker
+
+
+def clean_redis(number: int) -> str:
+    """Empty a Redis database kept for tests (15) or evals (14), and return its URL.
+
+    Rebuilt databases reuse slot ids, so holds left by one run would hide slots in the next,
+    or in the demo if they shared a Redis database.
+    """
+    if number not in (14, 15):
+        raise RuntimeError("refusing to clear a Redis database not kept for tests")
+    url = f"{get_settings().redis_url.rsplit('/', 1)[0]}/{number}"
+    with redis.Redis.from_url(url) as r:
+        r.flushdb()
+    return url
 
 
 def rebuild(url: str, days: int = 10) -> None:

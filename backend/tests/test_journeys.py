@@ -12,10 +12,12 @@ import pytest
 from sqlalchemy import text
 
 from app import events
+from app.db.testing import clean_redis
 from app.mock_his import faults
 from app.orchestrator.engine import Engine
 from app.orchestrator.his_client import HISClient
 from app.orchestrator.llm import Call, LLMUnavailable, Reply
+from app.orchestrator.scripts import clock
 from app.rag.knowledge import Doc
 
 
@@ -86,14 +88,14 @@ def new_phone():
 
 
 async def book_as_new_patient(d):
-    d.llm.then(call("find_slots", department="GENERAL_MEDICINE"), Reply("I have a time at 10 AM. What is your mobile number?"))
-    await d.say("I need a general doctor")
-    d.llm.then(call("identify_caller"), Reply("You are new here. What is your full name and year of birth?"))
-    await d.say(f"my number is {new_phone()}")
+    d.llm.then(call("find_slots", department="GENERAL_MEDICINE"))
+    assert "Which time would you like" in (await d.say("I need a general doctor")).reply
+    d.llm.then(call("identify_caller"))
+    assert "full name and year of birth" in (await d.say(f"my number is {new_phone()}")).reply
     d.llm.then(call("register_patient", full_name="Demo Caller", year_of_birth=1990))
     assert "Is that correct" in (await d.say("Demo Caller, born in 1990")).reply
     assert "May I save" in (await d.say("yes")).reply
-    d.llm.then(call("find_slots", department="GENERAL_MEDICINE"), propose_first)
+    d.llm.then(call("find_slots", department="GENERAL_MEDICINE", exact_time="10:30"), propose_first)
     assert "Shall I confirm" in (await d.say("yes")).reply
     assert await d.appointments() == []  # nothing is booked before the caller says yes
     return await d.say("yes please")
@@ -137,14 +139,14 @@ async def test_new_patient_full_journey(desk):
 async def test_returning_patient_verifies_reschedules_and_gets_prep(desk):
     d = desk
     await verified(d)
-    d.llm.then(call("find_slots", department="CARDIOLOGY"), propose_first)
+    d.llm.then(call("find_slots", department="CARDIOLOGY", exact_time="10:30"), propose_first)
     await d.say("book a heart doctor")
     await d.say("yes")
     (appt, old_slot, _), = await d.appointments()
 
     d.llm.then(
         call("my_appointments"),
-        call("find_slots", department="CARDIOLOGY"),
+        call("find_slots", department="CARDIOLOGY", exact_time="16:30"),
         lambda r: call("propose_appointment", slot_id=r["slots"][-1]["slot_id"], reschedule_appointment_id=str(appt)),
     )
     # The last tool result is what the lambda needs, so look at the newest step.
@@ -175,7 +177,7 @@ def _newest(script):
 async def test_urgent_symptom_stops_a_booking_and_keeps_the_journey(desk):
     d = desk
     await verified(d)
-    d.llm.then(call("find_slots", department="GENERAL_MEDICINE"), propose_first)
+    d.llm.then(call("find_slots", department="GENERAL_MEDICINE", exact_time="10:30"), propose_first)
     await d.say("I need a doctor tomorrow")
     out = await d.say("yes but mujhe chest mein pain ho raha hai")
     assert out.source == "SAFETY_RULE" and "112" in out.reply and out.tools == []
@@ -213,7 +215,7 @@ async def test_model_can_raise_an_escalation_the_rules_missed(desk):
 async def test_change_of_mind_after_read_back_does_not_book(desk):
     d = desk
     await verified(d)
-    d.llm.then(call("find_slots", department="GENERAL_MEDICINE"), propose_first)
+    d.llm.then(call("find_slots", department="GENERAL_MEDICINE", exact_time="10:30"), propose_first)
     await d.say("I need a doctor")
     d.llm.then(Reply("Which day would you prefer?"))
     await d.say("yes but make it Friday")
@@ -265,7 +267,7 @@ async def test_unknown_question_has_no_citation(desk):
 async def test_his_failure_never_claims_success_then_hands_off(desk):
     d = desk
     await verified(d)
-    d.llm.then(call("find_slots", department="GENERAL_MEDICINE"), propose_first)
+    d.llm.then(call("find_slots", department="GENERAL_MEDICINE", exact_time="10:30"), propose_first)
     await d.say("I need a doctor")
     faults.set_fault("appointments.book", "error", 2)  # first try and its one retry
     assert "do not treat it as done" in (await d.say("yes")).reply
@@ -278,7 +280,7 @@ async def test_his_failure_never_claims_success_then_hands_off(desk):
 async def test_one_booking_failure_is_retried_without_duplicates(desk):
     d = desk
     await verified(d)
-    d.llm.then(call("find_slots", department="GENERAL_MEDICINE"), propose_first)
+    d.llm.then(call("find_slots", department="GENERAL_MEDICINE", exact_time="10:30"), propose_first)
     await d.say("I need a doctor")
     faults.set_fault("book.mid_write", "error", 1)
     assert "is booked for" in (await d.say("yes")).reply
@@ -320,7 +322,7 @@ async def test_events_are_published_only_after_commit(desk):
     q = events.subscribe()
     try:
         await verified(d)
-        d.llm.then(call("find_slots", department="GENERAL_MEDICINE"), propose_first)
+        d.llm.then(call("find_slots", department="GENERAL_MEDICINE", exact_time="10:30"), propose_first)
         await d.say("I need a doctor")
         faults.set_fault("book.mid_write", "error", 2)
         await d.say("yes")
@@ -352,7 +354,7 @@ async def test_call_api_needs_its_own_token(api):
 
 async def test_request_made_before_verification_is_not_forgotten(desk):
     d = desk
-    d.llm.then(call("find_slots", department="CARDIOLOGY"), Reply("I have 10 AM. What is your mobile number?"))
+    d.llm.then(call("find_slots", department="CARDIOLOGY"))
     await d.say("I want a heart doctor")
     first = next(iter(d.s.offered))
     d.llm.then(call("identify_caller"))
@@ -386,7 +388,7 @@ async def test_staff_feed_needs_the_token_and_sends_live_events(db_url):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(create_app(db_url, sweep=False), host="127.0.0.1", port=port, log_level="error"))
+    server = uvicorn.Server(uvicorn.Config(create_app(db_url, clean_redis(15), sweep=False), host="127.0.0.1", port=port, log_level="error"))
     task = asyncio.create_task(server.serve())
     while not server.started:
         await asyncio.sleep(0.05)
@@ -472,3 +474,69 @@ async def test_outage_apology_is_not_shown_to_the_model_later(desk):
     history = d.llm.seen[-1][1]
     assert ("user", "I need a bone doctor tomorrow") in history  # the request itself is kept
     assert not any("trouble right now" in words for _, words in history)
+
+
+# --- steps the server takes without the model --------------------------------------
+
+
+async def test_server_reads_out_the_times_it_found(desk):
+    d = desk
+    d.llm.then(call("find_slots", department="ORTHOPAEDICS", part_of_day="morning"))
+    out = await d.say("a bone doctor in the morning please")
+    assert out.source == "RULE" and "Dr. Demo Sanjay Kulkarni" in out.reply and len(d.llm.seen) == 1
+    heard = [clock(x["starts_at"], "en") for x in list(d.s.offered.values())[:3]]
+    said = re.findall(r"\d+(?::\d\d)? [AP]M", out.reply)
+    assert said and said == heard[: len(said)]  # "the first one" is the first one they heard
+    assert all(x.endswith("AM") for x in said)
+
+
+async def test_nothing_free_is_said_by_the_server_only(desk):
+    d = desk
+    d.llm.then(call("find_slots", department="CARDIOLOGY", day="2031-01-01"))
+    assert "no free times" in (await d.say("a heart doctor on new year 2031")).reply and d.s.offered == {}
+    d.llm.then(call("find_slots", department="CARDIOLOGY", exact_time="03:00"))
+    assert (await d.say("at three at night please")).reply.startswith("Nothing is free at the time you asked for. I have")
+    for lie in ("I am sorry, there are no appointments available tomorrow morning.", "We are fully booked tomorrow.",
+                "I don't see any free slots.", "कल कोई समय खाली नहीं है।"):
+        d.llm.then(Reply(lie))
+        assert (await d.say("what about tomorrow then")).reply != lie
+    for fine in ("You have no upcoming appointments.", "No problem, what time suits you?"):
+        d.llm.then(Reply(fine))
+        assert (await d.say("what about tomorrow then")).reply == fine
+
+
+async def test_new_patient_returns_to_the_chosen_time_without_the_model(desk):
+    d = desk
+    d.llm.then(call("find_slots", department="GENERAL_MEDICINE"))
+    await d.say("I need a general doctor")
+    chosen = next(iter(d.s.offered))
+    d.llm.then(call("propose_appointment", slot_id=chosen))
+    assert "mobile number" in (await d.say("the first one")).reply
+    asked = len(d.llm.seen)
+    assert "full name" in (await d.say(new_phone())).reply and len(d.llm.seen) == asked  # looked up directly
+    d.llm.then(call("register_patient", full_name="Demo Caller", year_of_birth=1990))
+    await d.say("Demo Caller, 1990")
+    await d.say("yes")
+    asked = len(d.llm.seen)
+    out = await d.say("yes")
+    assert "you are registered. I can book" in out.reply and "Shall I confirm" in out.reply
+    assert len(d.llm.seen) == asked and await d.appointments() == []
+    assert "is booked for" in (await d.say("yes")).reply
+    assert (await d.appointments())[0][1] == chosen
+
+
+async def test_returning_caller_is_not_booked_without_the_model(desk):
+    """They may have wanted to move an appointment, so only the model resumes after verification."""
+    d = desk
+    d.llm.then(call("find_slots", department="GENERAL_MEDICINE"))
+    await d.say("I want to move my appointment")
+    d.llm.then(call("propose_appointment", slot_id=next(iter(d.s.offered))))
+    await d.say("the first one")
+    assert (await d.say("0000000002")).challenge_id
+    d.llm.then(Reply("Which appointment should I move?"))
+    assert "Which appointment" in (await d.verify()).reply and d.s.pending is None
+
+
+async def test_internal_codes_are_not_spoken(desk):
+    desk.llm.then(Reply("That is under GENERAL_MEDICINE. Which day?"))
+    assert (await desk.say("who sees fevers here")).reply == "That is under General Medicine. Which day?"

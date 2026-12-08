@@ -6,8 +6,9 @@
 |---|---|
 | Day 0 | DONE; Hinglish with a real voice still to be tested |
 | Phase 1 | DONE, approved 8 Dec |
-| Phase 2 | DONE; STOP 2 decisions delegated by the team on 8 Dec. LLM reliability work continues before Phase 3 |
-| Phases 3-4 | Not started; each needs the previous STOP approved |
+| Phase 2 | DONE; STOP 2 decisions delegated by the user on 8 Dec |
+| Phase 3 | IN PROGRESS |
+| Phase 4 | Not started; needs STOP 3 approved |
 
 Day 0 results are recorded at the end of this file.
 
@@ -40,7 +41,7 @@ We are building a voice-first hospital receptionist for Track 2, PS 01. The sour
 |---|---|
 | Location | `D:\subash` (24.5 GB free). The C: folder is empty, so there is nothing to copy. |
 | Scope | 3 live voice journeys, lean dashboard, safety and booking tests, 23 eval scenarios, short docs |
-| LLM | Gemini Flash; exact model ID chosen from what your key can call on Day 0 |
+| LLM | Sarvam `sarvam-105b-conversations`, Gemini Flash as backup (changed 8 Dec, see Phase 2 results) |
 | Speech | Sarvam; key available |
 | Review | Stop after every phase. Day 0 and Phase 1 share the first stop, as in your spec. |
 
@@ -249,13 +250,23 @@ Red-flag gate (`eval/score_safety.py`). Phrases are model-written, not from real
 
 ## Phase 2 results (8 Dec 2026)
 
-- `pytest`: 242 passed, 0 failed, 0 skipped, against real PostgreSQL. The model is scripted in these tests.
-- Full 23-scenario eval with real Gemini (`gemini-3.5-flash-lite`, backup `gemini-3.1-flash-lite`):
+`pytest`: 247 passed, 0 failed, 0 skipped, against real PostgreSQL. The model is scripted in these tests.
 
-| Run | Passed | File |
-|---|---|---|
-| 19:34, before the outage-history fix | 12/23 | `eval/results_run1_gemini_outage.json` |
-| 19:44, after the fix | 19/23 (failed: B01, B03, R09, A07) | `eval/results.json` |
+Every full 23-scenario run made on 8 Dec from 19:30, in order (`eval/runs/`; `eval/results.json` is a copy of the last). Text only, not voice latency:
 
-- Every failed scenario in both runs had at least one turn with no answer from either Gemini model (timeouts and 503s). The fix and normal variation in Gemini both changed between runs, so the improvement cannot be credited to the fix alone.
-- LLM time per turn in the second run, text only: median 4.6 s, p95 11.4 s over 75 turns. This is not voice latency, but it already exceeds the 1.5 s voice target.
+| File | Main model | Passed | Failed | LLM ms per turn, median / p95 |
+|---|---|---|---|---|
+| `1_gemini_1934.json` | gemini-3.5-flash-lite | 12/23 | B01, B03, B07, B08, B10, R03, R04, R05, R09, U01, S05 | 7004 / 11456 |
+| `2_gemini_1944.json` | gemini-3.5-flash-lite | 19/23 | B01, B03, R09, A07 | 4639 / 11417 |
+| `3_sarvam_1955.json` | sarvam-105b-conversations | 22/23 | S03 | 209 / 425 |
+| `4_gemini_2007.json` | gemini-3.5-flash-lite | 6/23 | B01, B03, B07, B08, B10, R01, R03, R04, R05, R09, U01, A07, I07, S01, S02, S03, S05 | 2493 / 4515 |
+| `5_sarvam.json` | sarvam-105b-conversations | 23/23 | - | 192 / 504 |
+| `6_sarvam.json` | sarvam-105b-conversations | 22/23 | A07 | 216 / 2251 |
+| `7_sarvam.json` | sarvam-105b-conversations | 23/23 | - | 194 / 414 |
+
+- **Decision: Sarvam is the main LLM, Gemini the backup.** Runs 3 and 4 used identical code. Gemini's failures were 503s and timeouts. Set `LLM_PROVIDER=gemini` to switch back.
+- Run 3 missed S03: the model asked again for a day it had been given and spoke an internal code. Both fixed before run 5.
+- Run 6 missed A07 because back-to-back runs passed Sarvam's 60 requests a minute. Leave a minute between runs.
+- RISK: the Gemini backup failed every time it was needed in run 6. If Sarvam is down in the demo, callers hear the fixed "trouble right now" reply. Safety rules still work.
+- The server now reads out free times, looks up a caller after asking for the number, and returns a new patient to the chosen time, all without the model.
+- Tests and evals use their own Redis databases (15 and 14). They used to share the demo's, so leftover slot holds hid free slots. This affected run 2 and perhaps run 1.

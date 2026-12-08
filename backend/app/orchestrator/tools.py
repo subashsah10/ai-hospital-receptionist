@@ -21,12 +21,16 @@ class Args(BaseModel):
 
 
 class FindSlots(Args):
-    """Look up free appointment times. Call this before mentioning any time, and again if the caller wants something different."""
+    """Look up free appointment times. The server reads them to the caller. Call it again if they want something different."""
 
     department: Literal["GENERAL_MEDICINE", "CARDIOLOGY", "ORTHOPAEDICS", "RADIOLOGY"]
     doctor_name: str | None = Field(None, max_length=60, description="Only if the caller named a doctor")
     day: date | None = Field(None, description="YYYY-MM-DD. Leave out if the caller did not give a day")
     part_of_day: Literal["morning", "afternoon", "evening"] | None = None
+    exact_time: str | None = Field(
+        None, pattern=r"^([01]\d|2[0-3]):[0-5]\d$",
+        description="24-hour HH:MM, only if the caller said a clock time such as 4 PM",
+    )
 
 
 class ProposeAppointment(Args):

@@ -34,7 +34,7 @@ from sqlalchemy import text  # noqa: E402
 from sqlalchemy.engine import make_url  # noqa: E402
 
 from app.config import get_settings  # noqa: E402
-from app.db.testing import rebuild  # noqa: E402
+from app.db.testing import clean_redis, rebuild  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.mock_his import faults  # noqa: E402
 from app.orchestrator.scripts import IST  # noqa: E402
@@ -283,7 +283,7 @@ async def main() -> int:
         group = [s for s in scenarios if bool(s.get("redis_down")) is redis_down]
         if not group:
             continue
-        app = create_app(url, "redis://127.0.0.1:1/0" if redis_down else None)
+        app = create_app(url, "redis://127.0.0.1:1/0" if redis_down else clean_redis(14))
         async with app.router.lifespan_context(app):
             logging.getLogger().addHandler(log)
             for sc in group:

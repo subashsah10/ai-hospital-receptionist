@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://127.0.0.1:6379/0"
     qdrant_url: str = "http://127.0.0.1:6333"
 
-    llm_provider: Literal["gemini", "sarvam"] = "gemini"
+    llm_provider: Literal["gemini", "sarvam"] = "sarvam"  # Gemini is then the backup; see BUILD_PLAN.md
     sarvam_api_key: SecretStr = SecretStr("")
     sarvam_llm_model: str = "sarvam-105b-conversations"
     sarvam_llm_rpm: int = 55  # the pay-as-you-go plan allows 60
