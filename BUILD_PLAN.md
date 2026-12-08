@@ -1,0 +1,233 @@
+# Build plan: Autonomous Hospital Receptionist (Team Diffusers, Code Red '26)
+
+## Status
+
+| Item | State |
+|---|---|
+| Day 0 | DONE; Hinglish with a real voice still to be tested |
+| Phase 1 | DONE, approved 8 Dec |
+| Phase 2 | IN PROGRESS |
+| Phases 3-4 | Not started; each needs the previous STOP approved |
+
+Day 0 results are recorded at the end of this file.
+
+## Context
+
+We are building a voice-first hospital receptionist for Track 2, PS 01. The source folder is empty, so this is a new build. It must be demo-ready **by the end of 9 Dec 2026**, about two days from now. The full spec does not fit in that time, so this plan covers Milestone A with a fixed cut line and defers the rest.
+
+**Decided with you**
+
+| Topic | Decision |
+|---|---|
+| Location | `D:\subash` (24.5 GB free). The C: folder is empty, so there is nothing to copy. |
+| Scope | 3 live voice journeys, lean dashboard, safety and booking tests, 23 eval scenarios, short docs |
+| LLM | Gemini Flash; exact model ID chosen from what your key can call on Day 0 |
+| Speech | Sarvam; key available |
+| Review | Stop after every phase. Day 0 and Phase 1 share the first stop, as in your spec. |
+
+**Assumed; correct me if wrong**
+- One person drives this session. Teammates test voice, review the Hindi/Hinglish phrases and rehearse the demo.
+- The demo runs on this laptop, using the browser on `localhost`.
+- I run `git init` in `D:\subash` and make one local commit per approved phase. Nothing is pushed.
+
+## What you need to do first
+
+1. Start Docker Desktop. In Settings > Resources, move the disk image location to D:. It is 8.4 GB now and C: has only 2.5 GB free. This leaves about 16 GB on D:, so we keep images small and do not install PyTorch.
+2. After I create `D:\subash\.env`, put `SARVAM_API_KEY` and `GEMINI_API_KEY` in it. Do not paste keys in chat.
+3. Check your Sarvam credit. The ₹100 signup credit covers roughly 10-15 five-minute calls by my estimate, so rehearsals probably need a top-up.
+4. Be available for a 5-minute microphone test on Day 0.
+
+## Architecture
+
+```
+Browser /call --WebRTC--> LiveKit (local) <--> Voice worker (LiveKit Agents)
+                                               | Sarvam STT/TTS, Silero VAD
+                                               | every partial -> red_flag_gate
+                                               v
+Text eval runner ----------------------> FastAPI orchestrator --> Gemini Flash
+                                          | gate -> state machine -> tools
+                                          v
+                    Mock HIS API --> Postgres (truth) | Redis (cache) | Qdrant (RAG)
+                                          |
+                                          +--> masked events --WebSocket--> /dashboard
+```
+
+Voice and the eval runner use the **same orchestrator turn function**, so text tests exercise the logic used in the demo. They do not measure voice latency.
+
+### Key design choices
+
+- **Safety on partials.** The gate returns `ESCALATE`, `CLARIFY` or `CLEAR`.
+  - A red flag in a partial immediately stops TTS and places a hold on bookings.
+  - The final transcript, or a short timeout without one, turns the hold into an escalation.
+  - A negated phrase ("chest pain nahi hai") gets one direct clarifying question. An unclear answer goes to a human.
+- **The LLM cannot confirm a booking.** It can only propose one. The server stores a pending action tied to the exact patient, slot, doctor and time. A deterministic yes on a later turn confirms it, and any change invalidates it.
+- **One lock order everywhere:** journey, then appointment, then slots by ascending ID. Creating an escalation also locks the journey, so an urgent interrupt and a booking commit cannot pass each other.
+- **Booking safety is in Postgres:** `SELECT ... FOR UPDATE` plus a partial unique index on active appointments per slot. Redis can be down without affecting correctness.
+- **Idempotency keys** are stored with a request hash. Same key and body replays the result; same key with a different body is rejected.
+- **OTP never reaches speech or the LLM.** It is typed into the `/call` modal and sent straight to the verification API. It is stored as an HMAC, with expiry and an attempt limit.
+- **Prep guides are looked up by procedure ID** and read from approved text. Vector search is for FAQs and policies, with a score threshold and an "I don't know, I can ask staff" fallback.
+- **Embeddings run locally** with a small multilingual `fastembed` model, which avoids API quota use.
+- **Dashboard events** are masked before storage and broadcast from one backend process. The audit table rejects UPDATE and DELETE through a trigger.
+
+### Versions
+
+- Python 3.13, which is installed; your default 3.15 is riskier for voice and ML packages.
+- `livekit-agents` and `livekit-plugins-sarvam` 1.9.1. Not the 2.0 beta.
+- STT: `sarvam.STTRealtime` with `saaras:v3-realtime`. Its 1.9.1 source emits partials. The standard `STT` class emits finals only, so it does not meet the safety rule.
+- TTS: compare `bulbul:v3` and `bulbul:v4-flash` by ear on Day 0.
+- All other versions are pinned when installed.
+
+## Phases
+
+### Day 0: access spike (first, on 8 Dec)
+
+Files: `PROJECT_SPEC.md`, `BUILD_PLAN.md`, `CLAUDE.md`, `.env.example`, `.gitignore`, `spikes/check_llm.py`, `spikes/check_sarvam.py`, `spikes/voice_echo.py`, `spikes/mic_test.html`
+
+| Check | Pass condition |
+|---|---|
+| Gemini | Returns a valid tool call for an English and a Hinglish request; median latency recorded |
+| Sarvam STT | Partials arrive before the final for English, Hindi and Hinglish audio; compare `auto` and `codemix` |
+| Sarvam TTS | Plays English and Hindi audio; time to first audio recorded |
+| Installed plugin | Inspect the installed `livekit-plugins-sarvam==1.9.1` package itself: confirm whether `STTRealtime` (`saaras:v3-realtime`) and `STT` (`saaras:v4` + `codemix`) are present, and which events each emits |
+| VAD ownership | Silero handles barge-in and Sarvam's server VAD handles transcript finals, with one configured source for end of turn. One utterance gives one turn, with no double interrupts or cut-off finals. If they clash, test Sarvam `endpointing="manual"`. |
+| Round trip | Browser mic -> STT -> TTS -> browser works, and speaking over it stops playback |
+
+Any failed or missing check is recorded as `BLOCKED` in `BUILD_PLAN.md`, with a stub behind the same interface.
+
+### Phase 1: core vertical slice (8 Dec)
+
+- `docker-compose.yml` with Postgres, Redis and Qdrant only. LiveKit, FastAPI, the voice worker and Next.js run on the Windows host from `D:\subash`.
+- `backend/app/db/`: models, Alembic migration, synthetic seed
+- `backend/app/mock_his/`: departments, availability, patient lookup and registration, verification, book, reschedule, escalation, fault injection
+- `backend/app/safety/`: `red_flag_gate.py`, `advice_gate.py`, `pii_masker.py`
+- `backend/tests/`, run against real Postgres
+
+Required tests:
+- 2 concurrent bookings give exactly 1 success and 1 conflict, including with Redis stopped
+- A fault in the middle of a reschedule leaves the original booking intact
+- A repeated idempotency key creates no duplicate
+- Booking fails without a matching read-back confirmation, and returning-patient changes fail without verification
+- A red flag before commit blocks the booking; the journey stage is preserved
+- Red-flag phrases in English, Hindi (Devanagari) and Hinglish, with misspellings and negations
+- No phone number, name or OTP in logs, audit rows or events
+
+**STOP 1:** I give you the exact command output, including anything skipped or blocked.
+
+### Phase 2: all 3 journeys in text (8 Dec night to 9 Dec morning)
+
+- `state_machine/`: 7 stages, version checks, backward transitions, escalation overlay
+- `orchestrator/`: turn loop, Gemini adapter, strict tool schemas, timeouts with at most 1 retry
+- `rag/` and the 4 `knowledge_base/` files
+- Remaining HIS endpoints: queue, billing, reports, notifications, advance-stage, acknowledge
+- WebSocket event bus and escalation timeout
+- `eval/scenarios.json`, `runner.py`, `scorer.py`
+
+23 scenarios: B01 B03 B07 B08 B10, R01 R03 R04 R05 R09, U01 U02 U04 U09, A04 A07, I07, D01 D06, S01 S02 S03 S05.
+
+**STOP 2:** all 3 journeys pass as integration tests, with the scenario results shown including failures.
+
+### Phase 3: live voice and UI (9 Dec midday)
+
+- `backend/app/voice/`: worker, partial-transcript gate, barge-in, per-stage timing, STT session restart
+- `/call`: mic controls, barge-in and language indicators, OTP modal, simulated inbox, "Browser Voice Demo" label
+- `/dashboard`: live calls, journey stepper, masked details, tool and citation feed, escalation queue with acknowledge and timeout, fault toggle, audit log. Staff actions need a staff token.
+
+**STOP 3:** you complete one live call for each journey.
+
+### Phase 4: demo hardening (9 Dec evening)
+
+- Run the 3 journeys live, including Hinglish, barge-in, urgent interrupt and an HIS failure
+- Record a backup video
+- `eval/generate_report.py` and a starter `EVALUATION_REPORT.md` with exact counts and the real voice timings collected
+- Short `ARCHITECTURE.md`, `API_CONTRACTS.md` and `PRODUCT_BRIEF.md`
+- No new features after this phase starts
+
+**STOP 4:** demo-ready.
+
+### After 9 Dec
+
+The other 33 scenarios, 30+ timed voice turns, database permission hardening, the companion channel and analytics.
+
+## If we fall behind
+
+Cut in this order: audit-log filters, dashboard polish, the live TTS comparison, then eval scenarios beyond the 3 journeys and the safety set. **Never cut** the safety gate, booking transactions, verification, masking or live voice.
+
+## Main risks
+
+| Risk | Response |
+|---|---|
+| LiveKit in Docker on Windows may fail to connect audio, because the browser and a container need different network addresses | The voice worker already runs on the host, not in a container. If that fails, run the native LiveKit server, then try LiveKit Cloud. |
+| Sarvam realtime STT does not reconnect after a dropped socket | The worker restarts the session and the journey resumes from Postgres. Tested in Phase 3. |
+| Gemini quota runs out during eval | Check limits on Day 0, throttle the runner and keep quota for the demo |
+| Voice misses the 1.5 s p95 target | Short replies, streamed TTS and few tool calls per turn; report the real figure either way |
+| Hindi red-flag phrases miss real wording | A Hindi-speaking teammate reviews the list at STOP 1 |
+| Emergency wording is wrong | The team verifies the emergency and helpline numbers before they enter the approved script |
+
+## Verification
+
+```powershell
+cd D:\subash
+. .\scripts\env.ps1
+docker compose up -d
+py -3.13 -m venv .venv
+.\.venv\Scripts\python -m pip install -r backend\requirements.txt
+.\.venv\Scripts\python spikes\check_llm.py
+.\.venv\Scripts\python spikes\check_sarvam.py
+.\.venv\Scripts\python -m pytest backend\tests -v
+.\.venv\Scripts\python eval\runner.py        # from Phase 2
+```
+
+**C: drive protection:** `scripts/env.ps1` is loaded before any install or run. It points the pip and npm caches, `FASTEMBED_CACHE_PATH`, `HF_HOME` and `TEMP`/`TMP` to `D:\subash\.cache`. I check free space on C: before and after installs.
+
+**Docker:** no images are pulled until Docker's disk image is on D:.
+
+ End to end, the check is three live calls in the browser with the dashboard open:
+
+1. New patient: registration through to follow-up
+2. Returning patient: OTP, reschedule and cited prep guide
+3. Chest pain mentioned mid-booking: speech stops, no booking is made, the escalation appears, and both acknowledgment and timeout are shown
+
+## Day 0 results (8 Dec 2026)
+
+| Check | Result |
+|---|---|
+| LiveKit in Docker | FAILED with Chrome. Docker Desktop's port forwarding hung for all containers when calls started, and Chrome made no media connection (either the `127.0.0.1` address or the missing microphone permission below). Replaced by the native Windows server 1.13.11 on the Wi-Fi address (`scripts/livekit.ps1`). |
+| Native LiveKit | PASS with Python clients and with real headless Chrome |
+| Installed Sarvam plugin 1.9.1 | `STTRealtime` (`saaras:v3-realtime`) is present and has an interim event. `STT` (`saaras:v4`) has none, so it is not used for the safety path. |
+| VAD ownership | Chosen from LiveKit's source: `turn_detection="stt"` (Sarvam ends turns), Silero starts interruptions. PASS in one Chrome run: 3 utterances gave 3 turns, with no duplicates or cut-off finals. |
+| Gemini tool calling | PASS with `gemini-3.5-flash-lite`, minimal thinking and a date rule in the prompt: 15/15 correct, median 819 ms, max 1,332 ms (`spikes/compare_llm.py`). Without the date rule, it read Hinglish "kal" as today in 3/3 calls. |
+| Gemini quota | RISK: the key is on the free tier, limited to 15 requests a minute for this model. `gemini-3.8-flash` returned 503 and `gemini-3.6-flash` timed out. `gemini-3.1-flash-lite` was correct but had 503s and timeouts. |
+| Sarvam STT | PASS on synthetic audio: partials before the final in 9/9 runs (English, Hindi, Hinglish). Use `language="auto"`, `mode="codemix"`. |
+| Sarvam TTS | PASS: first audio in 584-734 ms with `bulbul:v4-flash`, 1,071-1,657 ms with `bulbul:v3`, one run each per language |
+| Chrome round trip and barge-in, synthetic speech | PASS in one run (`spikes/check_browser.py`): the reply stopped 0.25 s after speech was detected, both times |
+| Same, with a real voice and microphone | PASS, one session on 8 Dec in English: the greeting played, and both interruptions stopped the reply 0.25 s after speech was detected. Hinglish with a real voice is not tested yet. |
+
+**Ask for the microphone before connecting.** Until it is allowed, Chrome hides this PC's network address and the connection to the local LiveKit server fails ("could not establish pc connection"). Found in the first human test and reproduced in `spikes/check_browser.py`. `/call` must do the same.
+
+Problems seen in the Chrome runs, to handle in Phase 3:
+
+- About 1.0 s from detected end of speech to the agent speaking, with no LLM. Adding about 0.8 s for Gemini exceeds the 1.5 s target.
+- The first partial came about 1.6-1.9 s after speech was detected in the two English turns. The 300 ms target was not met.
+- When the caller switched from English to Hindi, the partials were wrong and the red flag appeared only in the final. Barge-in had already stopped the reply, so speech stops early even when words arrive late.
+- The worker logged that its LiveKit data channels closed unexpectedly. Audio was unaffected; not yet explained.
+
+## Phase 1 results (8 Dec 2026)
+
+- `pytest`: 188 passed, 0 failed, 0 skipped, against real PostgreSQL.
+- Ten protections were broken on purpose. Two breaks were missed at first; tests were added, and all ten are now caught.
+- Smoke test on the real server: a booking completed with the Redis container stopped.
+
+Red-flag gate (`eval/score_safety.py`). Phrases are model-written, not from real calls:
+
+| Set | Red flags escalated | Asked directly | Missed | Routine calls interrupted |
+|---|---|---|---|---|
+| Sealed (not read while tuning) | 47/60 | 8/60 | 5/60 | 8/50 |
+| Development (used for tuning) | 120/151 | 31/151 | 0/151 | 3/88 |
+
+### Open items
+
+- Rules alone miss some emergencies. Approved for Phase 2: the LLM may also raise an escalation. It can only add one, never cancel or override the deterministic gate.
+- Gemini stays on the free tier (15 requests a minute). Throttle eval runs, never run them during a demo, and give callers a clear fallback when the limit is hit.
+- A Hindi speaker must review the phrase rules and `eval/safety_phrases.json`.
+- The team must approve the emergency and helpline wording before it is spoken to callers.
+- A partial red flag with no final transcript escalates after 4 seconds (`safety_hold_timeout_s`).

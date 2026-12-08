@@ -1,0 +1,11 @@
+# Local development only. The key pair must match .env. Start with scripts/livekit.ps1.
+port: 7880
+bind_addresses: ["127.0.0.1"]  # joining a call is possible only from this PC
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: false
+keys:
+  devkey: local_dev_secret_at_least_32_characters
+logging:
+  level: info

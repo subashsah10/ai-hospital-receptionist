@@ -1,0 +1,17 @@
+livekit-agents==1.9.1
+livekit-plugins-sarvam==1.9.1
+livekit-plugins-silero==1.9.1
+livekit-api
+google-genai
+fastapi
+uvicorn[standard]
+sqlalchemy[asyncio]
+asyncpg
+alembic
+redis
+httpx
+pydantic-settings
+python-dotenv
+pytest
+pytest-asyncio
+tzdata

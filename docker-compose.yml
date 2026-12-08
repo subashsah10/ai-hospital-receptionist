@@ -1,0 +1,38 @@
+# Data services only. LiveKit, the backend, the voice worker and the frontend run on Windows.
+# LiveKit in Docker made Docker Desktop's port forwarding hang for every container; see BUILD_PLAN.md.
+# All ports bind to 127.0.0.1.
+name: receptionist
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: receptionist
+      POSTGRES_PASSWORD: local_dev_only
+      POSTGRES_DB: receptionist
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U receptionist -d receptionist"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  qdrant:
+    image: qdrant/qdrant:v1.15.5
+    ports: ["127.0.0.1:6333:6333"]
+    volumes: ["qdrant:/qdrant/storage"]
+
+volumes:
+  pgdata:
+  qdrant:

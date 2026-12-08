@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Browser voice test</title>
+<style>body{font:16px system-ui;max-width:40rem;margin:3rem auto;padding:0 1rem}button{font:inherit;padding:.6rem 1.2rem}pre{background:#f3f3f3;padding:1rem;min-height:8rem;white-space:pre-wrap}</style>
+<h1>Browser voice test</h1>
+<p>Press Start, allow the microphone, then speak. Talk over the reply to test interruption. Audio goes to Sarvam's cloud, so say nothing personal.</p>
+<button id="go">Start</button>
+<pre id="log" aria-live="polite"></pre>
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2/dist/livekit-client.umd.min.js"></script>
+<script>
+const out = document.getElementById("log"), go = document.getElementById("go");
+const log = m => out.textContent += new Date().toLocaleTimeString() + "  " + m + "\n";
+let room, mic;
+go.onclick = async () => {
+  if (room) { await room.disconnect(); mic.getTracks().forEach(t => t.stop()); room = null; go.textContent = "Start"; return; }
+  try {
+    // Ask for the microphone before connecting: until it is allowed, Chrome hides this PC's
+    // network address and the audio connection to a local LiveKit server can fail.
+    log("asking for the microphone");
+    mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    const { url, token } = await (await fetch("/token")).json();
+    room = new LivekitClient.Room();
+    room.on("trackSubscribed", t => { if (t.kind === "audio") { document.body.append(t.attach()); log("receiving agent audio"); } });
+    room.on("participantConnected", p => log("joined: " + p.identity));
+    room.on("disconnected", r => log("disconnected " + (r ?? "")));
+    await room.connect(url, token);
+    log("connected");
+    await room.localParticipant.publishTrack(mic.getAudioTracks()[0], { source: LivekitClient.Track.Source.Microphone });
+    log("microphone on");
+    go.textContent = "Stop";
+  } catch (e) { log("FAILED: " + e.name + ": " + e.message); mic?.getTracks().forEach(t => t.stop()); room = null; }
+};
+</script>
+</html>
