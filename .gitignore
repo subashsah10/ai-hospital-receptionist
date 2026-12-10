@@ -10,3 +10,5 @@ node_modules/
 *.log
 tools/
 eval/results_partial.json
+*.tsbuildinfo
+next-env.d.ts

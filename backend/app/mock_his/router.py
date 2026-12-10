@@ -103,6 +103,7 @@ class UtteranceIn(In):
     journey_id: uuid.UUID
     text: Utterance
     is_partial: bool
+    heard_question: bool = Field(True, description="False if these words began before our question was played")
 
 
 class HandoffIn(In):
@@ -182,7 +183,9 @@ async def get_journey(journey_id: uuid.UUID, db: DB):
 @router.post("/safety/utterance")
 async def safety_utterance(body: UtteranceIn, db: DB):
     """Run the red-flag gate on one transcript chunk. Call this before any LLM or tool."""
-    result, esc = await safety_service.process_utterance(db, body.journey_id, body.text, body.is_partial)
+    result, esc = await safety_service.process_utterance(
+        db, body.journey_id, body.text, body.is_partial, body.heard_question
+    )
     return {
         "decision": result.decision, "category": result.category, "urgency": result.urgency,
         "interrupt_speech": result.decision is Decision.ESCALATE,
@@ -245,7 +248,7 @@ async def departments(db: DB):
 async def availability(
     request: Request, db: DB, department_id: int | None = None, doctor_id: int | None = None,
     on: Annotated[date | None, Query(description="Calendar day in Asia/Kolkata")] = None,
-    journey_id: uuid.UUID | None = None, limit: Annotated[int, Query(ge=1, le=50)] = 10,
+    journey_id: uuid.UUID | None = None, limit: Annotated[int, Query(ge=1, le=300)] = 10,
 ):
     start = datetime.combine(on, time(), service.IST).astimezone(UTC) if on else now()
     end = start + timedelta(days=1 if on else 14)

@@ -87,7 +87,7 @@ def new_phone():
     return "00" + str(uuid.uuid4().int)[:8]
 
 
-async def book_as_new_patient(d):
+async def book_as_new_patient(d, at="10:30"):
     d.llm.then(call("find_slots", department="GENERAL_MEDICINE"))
     assert "Which time would you like" in (await d.say("I need a general doctor")).reply
     d.llm.then(call("identify_caller"))
@@ -95,7 +95,7 @@ async def book_as_new_patient(d):
     d.llm.then(call("register_patient", full_name="Demo Caller", year_of_birth=1990))
     assert "Is that correct" in (await d.say("Demo Caller, born in 1990")).reply
     assert "May I save" in (await d.say("yes")).reply
-    d.llm.then(call("find_slots", department="GENERAL_MEDICINE", exact_time="10:30"), propose_first)
+    d.llm.then(call("find_slots", department="GENERAL_MEDICINE", exact_time=at), propose_first)
     assert "Shall I confirm" in (await d.say("yes")).reply
     assert await d.appointments() == []  # nothing is booked before the caller says yes
     return await d.say("yes please")
@@ -540,3 +540,30 @@ async def test_returning_caller_is_not_booked_without_the_model(desk):
 async def test_internal_codes_are_not_spoken(desk):
     desk.llm.then(Reply("That is under GENERAL_MEDICINE. Which day?"))
     assert (await desk.say("who sees fevers here")).reply == "That is under General Medicine. Which day?"
+
+
+async def test_phone_number_said_with_pauses_is_joined_and_never_reaches_the_model(desk):
+    d = desk
+    d.llm.then(Reply("Please tell me your mobile number."))
+    await d.say("I want to check my bill")
+    assert "remaining digits" in (await d.say("it is one two three four five")).reply
+    out = await d.say("one two three four five")
+    assert out.challenge_id and d.s.phone == "+911234512345" and len(d.llm.seen) == 1
+    assert "12345" not in repr(d.s.history) and "three" not in repr(d.s.history)
+
+
+async def test_too_many_digits_are_asked_for_again(desk):
+    d = desk
+    d.llm.then(Reply("Please tell me your mobile number."))
+    await d.say("I want to check my bill")
+    await d.say("one two three four five six")
+    assert "whole mobile number again" in (await d.say("one two three four five six")).reply and d.s.phone is None
+    assert (await d.say("1234512345")).challenge_id
+
+
+async def test_a_red_flag_between_digits_still_comes_first(desk):
+    d = desk
+    d.llm.then(Reply("Please tell me your mobile number."))
+    await d.say("I want to check my bill")
+    await d.say("one two three four five")
+    assert "112" in (await d.say("one two, I have chest pain")).reply

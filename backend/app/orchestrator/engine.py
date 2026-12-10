@@ -1,7 +1,7 @@
 """One caller turn, shared by voice, the web client and the eval runner.
 
 The order is fixed:
-  1. red-flag gate (deterministic)      4. yes or no to a server-held proposal
+  1. red-flag gate (deterministic)      4. goodbye, or yes or no to a server-held question
   2. open urgent escalation             5. LLM with tools, a few steps at most
   3. medical-advice gate                6. output guard
 The LLM never commits anything.
@@ -21,11 +21,15 @@ from pydantic import ValidationError
 
 from app.rag.knowledge import Knowledge, prep_guides
 from app.safety import advice_gate
-from app.safety.red_flag_gate import Decision, Urgency, evaluate, parse_yes_no
+from app.safety.red_flag_gate import Decision, Urgency, evaluate, join_pieces, parse_yes_no
+from app.security import normalise_phone
 
+from . import closing
+from .choice import pick
+from .closing import Wish
 from .his_client import HISClient, HISFailure, HISRefused
 from .llm import LLM, LLMUnavailable, Reply, ToolResult
-from .privacy import redact
+from .privacy import redact, spoken_digits
 from .scripts import IST, SYMPTOM, clock, day_of, either, say, when
 from .tools import DEPARTMENTS, TOOLS
 
@@ -62,14 +66,24 @@ class Session:
     phone: str | None = None  # memory only; never logged, stored or sent to the LLM
     challenge_id: str | None = None
     offered: dict[int, dict[str, Any]] = field(default_factory=dict)
+    offer: tuple[str, list[dict[str, Any]]] = ("", [])  # the words of our last offer, and the times in it
     appointments: dict[str, dict[str, Any]] = field(default_factory=dict)
     pending: dict[str, Any] | None = None  # what the next yes or no refers to
+    last_words: str = ""  # the previous turn, for a sentence split by a pause; memory only
+    phone_part: str = ""  # digits so far, when a number is said with pauses
     heard: str = ""  # this turn's redacted words
     wanted_slot: int | None = None  # chosen before the caller was identified
-    clarifying: bool = False
+    clarifying: str | None = None  # the safety question being asked
+    asks: int = 0  # how often it has been asked
+    heart_routine: bool = False  # asked directly, and the caller denied acute symptoms
+    wrapping: bool = False  # this turn answers "shall I disconnect?"
+    wrapped: bool = False  # the full closing question was already asked in this call
+    said_goodbye: bool = False
     routine_escalation: str | None = None
     urgent_escalation: str | None = None
     failures: int = 0
+    outbox: list[tuple[str, str]] = field(default_factory=list)  # (text, language) the voice worker has yet to say
+    announced: set[tuple[str, str]] = field(default_factory=set)  # staff updates the caller has already heard
     token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     touched: float = field(default_factory=time.monotonic)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -85,6 +99,8 @@ class Turn:
     challenge_id: str | None = None  # tells the client to show the OTP box
     spans_ms: dict[str, int] = field(default_factory=dict)
     prefix: str = ""  # a committed result that must be said, whatever follows
+    end_call: bool = False  # hang up once the reply has been played
+    pushed_back: bool = False  # the model was asked once to reconsider an urgent escalation
 
 
 class _Spoken(Exception):
@@ -102,12 +118,13 @@ Style: one or two short sentences, plain words, no lists, no markdown, no emojis
 Now: {now} in India. Upcoming days: {days}. Appointments are always in the future, so "kal" means tomorrow and "parson" means the day after tomorrow.
 
 Rules:
-- If anyone may be in danger or seriously unwell, call request_staff with URGENT straight away. When unsure, call it.
+- If anyone may be in danger or seriously unwell, call request_staff with URGENT straight away. When unsure, call it. Wanting a heart doctor or a check-up, or having a long-term condition, is not urgent by itself.
+- When the caller needs nothing more, call finish_call. Never say goodbye and never ask if there is anything else; the server does both.
 - Never diagnose, suggest a medicine, dose or treatment, or explain a result.
 - Only use facts from tool results. Never invent times, doctors, prices or policies. For general questions, call search_knowledge first. If the passages do not answer it, call answer_unknown.
 - Queue, visit, bill and report status change all the time. Call the tool every time they are asked about, even if you answered before.
 - You cannot book, move, register, send or connect anything. Never say that something is booked, changed, sent or connected. Use a tool to propose it, and the system will confirm it with the caller.
-- To book: learn the department and day, then call find_slots. As soon as you know both, call it; never ask again for something the caller already said. The server reads the free times to the caller. When they choose one, call propose_appointment. If they already said a clock time, pass exact_time to find_slots; if it is free you get it back and can propose it directly.
+- To book: learn the department and day, then call find_slots. As soon as you know both, call it; never ask again for something the caller already said. Do this before asking who they are. The server reads the free times to the caller. When they choose one, call propose_appointment. If they already said a clock time, pass exact_time to find_slots; if it is free you get it back and can propose it directly.
 - Never say yourself that times are free or not free. Only find_slots knows.
 - The caller must be identified before propose_appointment, appointments, bills, reports or queue. Ask for their mobile number, then call identify_caller. [PHONE] in the text means they gave it; you never see the number. Never ask for a verification code.
 - If identify_caller finds no record, ask for full name and year of birth, then call register_patient.
@@ -139,6 +156,14 @@ _AVAILABILITY = re.compile(
 )
 _ASKED_PHONE = re.compile(r"mobile|phone|मोबाइल|फोन", re.I)
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
+
+_ANYTHING_ELSE = re.compile(r"anything else|something else|(?:और|aur) (?:कुछ|कोई|kuch|koi)|कोई और|koi aur", re.I)
+_FAREWELL = re.compile(r"\bgood ?bye\b|\bdisconnect|\bhave a (?:nice|great|good|wonderful) (?:day|evening)\b|अलविदा|दिन शुभ|कॉल (?:काट|समाप्त)", re.I)
+_MOVING = re.compile(r"\b(?:re-?schedul\w*|mov(?:e|ing)|chang(?:e|ing)|shift|postpone|prepone|existing|badal\w*|aage|peeche)\b|बदल|रीशेड्यूल|शिफ्ट|आगे|पोस्टपोन", re.I)
+# The model sometimes describes a proposal instead of making one, and then repeats itself.
+_NARRATED = re.compile(r"\bpropos|\b(?:shall|should) i (?:book|confirm)|प्रस्तावित|प्रपोज|बुक कर (?:दूं|दूँ)|बुक करूं|पक्का कर", re.I)
+_HEART_REASONS = ("CHEST_PAIN", "DISTRESS", "MEDICAL_QUESTION", "OTHER")
+_INFO_TOOLS = frozenset({"search_knowledge", "my_appointments"})
 
 # Live facts must come from a lookup in this turn, never from the model's memory. If a caller asks
 # about one, or the model states one, without a lookup, the server runs it and speaks the result.
@@ -178,16 +203,17 @@ class Engine:
         s.history.append(("model", greeting))
         return s, greeting
 
-    async def turn(self, s: Session, text: str) -> Turn:
+    async def turn(self, s: Session, text: str, heard: bool = True) -> Turn:
+        """`heard` is False if the caller began these words before our last reply was played to them."""
         async with s.lock:
             t0 = time.perf_counter()
             s.touched = time.monotonic()
             s.language = detect_language(text, s.language)
             out = Turn("", s.language, "RULE")
             safe_text, phone = redact(text)
-            s.heard = safe_text
+            s.heard, s.wrapping = safe_text, False
             try:
-                await self._run(s, text, safe_text, phone, out)
+                await self._run(s, text, safe_text, phone, out, heard)
                 s.failures = 0
             except _Spoken as spoken:
                 out.reply, out.source = spoken.text, spoken.source
@@ -199,7 +225,7 @@ class Engine:
             # The model repeats an outage apology it finds in its history, so keep only the caller's words.
             remembered = out.prefix if out.reply == say("llm_down", s.language) else f"{out.prefix} {out.reply}".strip()
             out.reply = f"{out.prefix} {out.reply}".strip()
-            s.history += [("user", safe_text)] + ([("model", remembered)] if remembered else [])
+            s.history += [("user", s.heard)] + ([("model", remembered)] if remembered else [])
             del s.history[:-HISTORY]
             out.spans_ms["total"] = round((time.perf_counter() - t0) * 1000)
             if self.record:
@@ -222,29 +248,68 @@ class Engine:
 
     # --- fixed order -----------------------------------------------------------
 
-    async def _run(self, s: Session, text: str, safe_text: str, phone: str | None, out: Turn) -> None:
+    async def _run(self, s: Session, text: str, safe_text: str, phone: str | None, out: Turn, heard: bool) -> None:
         t = time.perf_counter()
+        # Words begun before our reply was heard continue the last sentence: "I have chest", "pain".
+        checked = text if heard else join_pieces(s.last_words, text)[-2000:]
+        s.last_words = checked
         try:
-            await self._safety(s, text)
+            await self._safety(s, checked, out, heard)
         finally:
             out.spans_ms["safety"] = round((time.perf_counter() - t) * 1000)
+        joined = "phone" if s.phone_part else ""  # the last thing we said was "go on", not the question
+        phone = phone or self._phone_in_parts(s, text)
+        safe_text = s.heard
         if phone:
-            s.phone = phone
+            s.phone, s.phone_part = phone, ""
         if s.challenge_id and not phone and "[NUMBER]" in safe_text:
             raise _Spoken(say("otp_not_aloud", s.language))
         if advice_gate.evaluate(text):
             raise _Spoken(say("advice", s.language), "SAFETY_RULE")
+        await self._closing(s, text, out, heard)
         if s.pending:
+            if not heard and (parse_yes_no(text) is not None or len(text.split()) <= 2):
+                raise _Spoken(s.pending["prompt"])  # they have not heard the question yet, so ask it again
             await self._answer_pending(s, text, out)
-        elif phone and not s.challenge_id and s.history and _ASKED_PHONE.search(s.history[-1][1]):
+        elif phone and not s.challenge_id and s.history and _ASKED_PHONE.search(s.history[-1][1] + joined):
             # We asked for the number and got it, so the next step needs no model.
             await self._traced(s, "identify_caller", {}, out)
+        elif (slot := self._chosen(s, text)) is not None:
+            await self._traced(s, "propose_appointment", {"slot_id": slot}, out)
         await self._converse(s, safe_text, out)
 
-    async def _safety(self, s: Session, text: str) -> None:
+    def _chosen(self, s: Session, text: str) -> int | None:
+        """The caller picked one of the times just read out. Moving an appointment is left to the model."""
+        words, spoken = s.offer
+        if not words or not s.history or not s.history[-1][1].endswith(words) or s.appointments:
+            return None
+        if any(who == "user" and _MOVING.search(t) for who, t in s.history):
+            return None
+        return pick(text, spoken)
+
+    def _phone_in_parts(self, s: Session, text: str) -> str | None:
+        """Join a number the caller said with a pause in the middle. Voice ends a turn at the pause."""
+        asked = bool(s.history) and _ASKED_PHONE.search(s.history[-1][1])
+        digits = spoken_digits(text)
+        if s.challenge_id or s.pending or not (asked or s.phone_part) or not 3 <= len(digits) < 10 or _YEAR.search(text):
+            s.phone_part = ""
+            return None
+        s.heard = "[PART OF A PHONE NUMBER]"
+        s.phone_part += digits
+        if len(s.phone_part) < 10:
+            raise _Spoken(say("phone_more", s.language))
+        whole, s.phone_part = s.phone_part, ""
+        if len(whole) > 10:
+            raise _Spoken(say("phone_again", s.language))
+        s.heard = "[PHONE]"
+        return normalise_phone(whole)
+
+    async def _safety(self, s: Session, text: str, out: Turn, heard: bool) -> None:
         lang = s.language
         try:
-            r = await self.his.post("/safety/utterance", journey_id=s.journey_id, text=text[:2000], is_partial=False)
+            r = await self.his.post(
+                "/safety/utterance", journey_id=s.journey_id, text=text[:2000], is_partial=False, heard_question=heard
+            )
         except (HISFailure, HISRefused):
             # The safety service is down. The same rules still run here.
             local = evaluate(text)
@@ -253,20 +318,29 @@ class Engine:
             raise HISFailure("safety") from None
         esc, category = r["escalation"], r["category"]
         if esc:
-            s.clarifying = False
+            s.clarifying = None
             if esc["urgency"] == "URGENT":
                 s.urgent_escalation, s.pending = esc["escalation_id"], None
                 raise _Spoken(say("self_harm" if category == "SELF_HARM" else "urgent", lang), "SAFETY_RULE")
             timed_out = s.routine_escalation == esc["escalation_id"] and esc["timed_out"]
+            if timed_out:
+                s.announced.add((esc["escalation_id"], "human_timed_out"))
             s.routine_escalation = esc["escalation_id"]
             raise _Spoken(say("human_timed_out" if timed_out else "human", lang), "SAFETY_RULE")
         if s.urgent_escalation:
             await self._urgent_status(s)
         if r["decision"] == "CLARIFY":
-            s.clarifying = True
+            s.asks = s.asks + 1 if s.clarifying == category else 1
+            s.clarifying = category
+            if category == "HEART_CONCERN":
+                raise _Spoken(say("clarify_heart" if s.asks == 1 else "clarify_heart_again", lang), "SAFETY_RULE")
             raise _Spoken(say("clarify", lang, symptom=SYMPTOM[category][lang == "hi"]), "SAFETY_RULE")
         if s.clarifying:
-            s.clarifying = False
+            about, s.clarifying = s.clarifying, None
+            s.heart_routine = s.heart_routine or about in ("HEART_CONCERN", "CHEST_PAIN")
+            if about == "HEART_CONCERN" and not s.pending:
+                out.prefix = say("clarified", lang)
+                return  # go straight on with the visit they called about
             follow = s.pending["prompt"] if s.pending else say("continue", lang)
             raise _Spoken(f"{say('clarified', lang)} {follow}", "SAFETY_RULE")
 
@@ -276,7 +350,100 @@ class Engine:
             s.urgent_escalation = None
             return
         key = "acknowledged" if esc["status"] == "ACKNOWLEDGED" else "timed_out" if esc["timed_out"] else "waiting"
+        s.announced.add((esc["escalation_id"], key))
         raise _Spoken(say(key, s.language), "SAFETY_RULE")
+
+    async def speech(self, s: Session) -> list[tuple[str, str]]:
+        """What to say without being asked: the reply to a typed code, or news from staff."""
+        if s.lock.locked():
+            return []  # a turn is running; its reply comes first
+        async with s.lock:
+            try:
+                for urgent in (True, False):
+                    await self._staff_news(s, urgent)
+            except (HISFailure, HISRefused):
+                log.warning("could not read an escalation")
+            due, s.outbox = s.outbox, []
+            return due
+
+    async def _staff_news(self, s: Session, urgent: bool) -> None:
+        esc_id = s.urgent_escalation if urgent else s.routine_escalation
+        if not esc_id:
+            return
+        esc = await self.his.get(f"/escalations/{esc_id}")
+        if esc["status"] == "CLOSED":
+            key = "staff_closed" if urgent else None
+            if urgent:
+                s.urgent_escalation = None
+            else:
+                s.routine_escalation = None
+        elif esc["status"] == "ACKNOWLEDGED":
+            key = "acknowledged" if urgent else "human_ack"
+        elif esc["timed_out"]:
+            key = "timed_out" if urgent else "human_timed_out"
+        else:
+            key = None
+        if key and (esc_id, key) not in s.announced:
+            s.announced.add((esc_id, key))
+            text = say(key, s.language)
+            s.history.append(("model", text))
+            s.outbox.append((text, s.language))
+
+    # --- ending the call --------------------------------------------------------
+
+    def _finished(self, s: Session, done: str = "", source: str = "RULE") -> _Spoken:
+        """Something is complete. Say so, and ask whether to hang up."""
+        question = say("wrap_up_short" if s.wrapped else "wrap_up", s.language)
+        s.wrapped = True
+        s.pending = {"kind": "WRAP_UP", "prompt": question}
+        return _Spoken(f"{done} {question}".strip(), source)
+
+    def _goodbye(self, s: Session, out: Turn) -> _Spoken:
+        s.pending, s.said_goodbye, out.end_call = None, True, True
+        return _Spoken(say("goodbye", s.language))
+
+    async def _closing(self, s: Session, text: str, out: Turn, heard: bool) -> None:
+        """Never reached while an urgent escalation is open, so the server does not hang up on an emergency."""
+        wish, answer = closing.read(text), parse_yes_no(text)
+        kind = s.pending["kind"] if s.pending else None
+        again, s.said_goodbye = s.said_goodbye, False
+        if again and (wish or answer):
+            raise self._goodbye(s, out)  # they spoke over the goodbye, to say goodbye
+        if kind in ("WRAP_UP", "END_CONFIRM"):
+            if wish:
+                raise self._goodbye(s, out)
+            if answer is not None and not heard:
+                raise _Spoken(s.pending["prompt"])
+            if answer:
+                raise self._goodbye(s, out)
+            if answer is False and kind == "WRAP_UP":
+                # "No" may mean "nothing else" or "do not hang up".
+                raise self._ask(s, "END_CONFIRM", say("confirm_end", s.language))
+            s.pending = None
+            if answer is False:
+                raise _Spoken(say("continue", s.language))
+            s.wrapping = True
+        elif kind == "SMS" and wish is Wish.END:
+            raise self._goodbye(s, out)  # the booking is already saved
+        elif kind == "SMS" and wish is Wish.DONE:
+            raise self._finished(s, say("sms_no", s.language))
+        elif kind and wish is Wish.END:
+            if kind == "ACTION":
+                await self._drop_proposal(s, s.pending, text)
+            raise self._ask(s, "END_CONFIRM", say("confirm_end_unfinished", s.language))
+        elif kind is None and wish is Wish.END:
+            raise self._goodbye(s, out)
+        elif kind is None and wish:
+            raise self._finished(s)
+
+    async def _drop_proposal(self, s: Session, p: dict[str, Any], text: str) -> None:
+        """A no, a change, a question or a goodbye: the proposal can no longer be confirmed."""
+        try:
+            await self.his.post(
+                f"/pending-actions/{p['action_id']}/confirm", journey_id=s.journey_id, utterance=text[:2000]
+            )
+        except HISRefused:
+            pass  # expected; the HIS invalidates it
 
     # --- answers to server-held questions --------------------------------------
 
@@ -290,13 +457,7 @@ class Engine:
         s.pending = None
         kind = p["kind"]
         if kind == "ACTION" and answer is not True:
-            # A no, a change or a question: the proposal can no longer be confirmed.
-            try:
-                await self.his.post(
-                    f"/pending-actions/{p['action_id']}/confirm", journey_id=s.journey_id, utterance=text[:2000]
-                )
-            except HISRefused:
-                pass  # expected; the HIS invalidates it
+            await self._drop_proposal(s, p, text)
         if answer is None:
             return
         if kind == "ACTION":
@@ -322,7 +483,7 @@ class Engine:
                 await self._traced(s, "propose_appointment", {"slot_id": s.wanted_slot}, out)
         elif kind == "SMS":
             if not answer:
-                raise _Spoken(say("sms_no", lang))
+                raise self._finished(s, say("sms_no", lang))
             await self.his.post(
                 "/consents/notifications", journey_id=s.journey_id, granted=True, version=CONSENT_VERSION
             )
@@ -330,7 +491,7 @@ class Engine:
                 "POST", "/notifications/send", journey_id=s.journey_id, appointment_id=p["appointment_id"],
                 kind="APPOINTMENT_CONFIRMATION",
             )
-            raise _Spoken(say("sms_done", lang))
+            raise self._finished(s, say("sms_done", lang))
 
     async def _commit(self, s: Session, p: dict[str, Any], text: str) -> None:
         await self.his.post(f"/pending-actions/{p['action_id']}/confirm", journey_id=s.journey_id, utterance=text)
@@ -434,6 +595,8 @@ class Engine:
             if s.language == "hi"
             else "Reply in English."
         )
+        if s.heart_routine:
+            status += "\nThey mentioned a heart or chest concern, were asked directly, and denied any acute symptom. Treat it as a routine visit to CARDIOLOGY unless they now describe a symptom."
         if s.offered:
             status += "\nTimes already found, in the order offered. If they pick one, call propose_appointment directly: " + "; ".join(
                 f"slot_id {k}: {v['doctor_name']}, {when(v['starts_at'], 'en')}" for k, v in s.offered.items()
@@ -448,6 +611,7 @@ class Engine:
         system = await self._system(s)
         history = [*s.history, ("user", safe_text)]
         steps: list[Any] = []
+        nudged = False
         for _ in range(MAX_STEPS):
             t = time.perf_counter()
             try:
@@ -459,9 +623,14 @@ class Engine:
                 spent = round((time.perf_counter() - t) * 1000)
                 out.spans_ms["llm"] = out.spans_ms.get("llm", 0) + max(0, spent - waited)
                 out.spans_ms["throttled"] = out.spans_ms.get("throttled", 0) + waited
+            if not reply.calls and s.offered and not steps and not nudged and _NARRATED.search(reply.text):
+                nudged = True
+                system += "\n\nYou described a proposal but did not call a tool, so nothing happened. If the caller chose a time, call propose_appointment now."
+                continue
             if not reply.calls:
                 out.source, out.reply = "AI", self._guard(s, reply.text)
                 await self._check_live_facts(s, safe_text, out)
+                self._close_topic(s, out)
                 return
             results = []
             for n, call in enumerate(reply.calls):
@@ -471,6 +640,16 @@ class Engine:
                 results.append(ToolResult(call, await self._traced(s, call.name, call.args, out)))
             steps += [reply, results]
         out.reply = say("rephrase", s.language)
+
+    def _close_topic(self, s: Session, out: Turn) -> None:
+        """After an answer, the server asks the closing question in its own words, so a yes has one meaning."""
+        if _FAREWELL.search(out.reply):
+            raise self._finished(s)  # only the server ends calls
+        sentences = re.split(r"(?<=[.?!।])\s+", out.reply)
+        kept = [x for x in sentences if not ("?" in x and _ANYTHING_ELSE.search(x))]
+        answered = any(t["tool"] in _INFO_TOOLS and t["status"] == "OK" for t in out.tools)
+        if len(kept) < len(sentences) or (answered and "?" not in out.reply):
+            raise self._finished(s, " ".join(kept), "AI")
 
     async def _check_live_facts(self, s: Session, question: str, out: Turn) -> None:
         if {t["tool"] for t in out.tools}:
@@ -530,7 +709,7 @@ class Engine:
     async def _t_find_slots(self, s: Session, a: Any, out: Turn) -> dict[str, Any]:
         found = await self.his.get(
             "/doctors/availability", department_id=DEPARTMENTS[a.department], journey_id=s.journey_id,
-            on=a.day.isoformat() if a.day else None, limit=50,
+            on=a.day.isoformat() if a.day else None, limit=300 if a.exact_time else 50,
         )
         lang, notes = s.language, []
         s.wanted_slot = None
@@ -581,6 +760,7 @@ class Engine:
             "offer" if len(spoken) > 1 else "offer_one", lang, doctor=lead["doctor_name"],
             day=day_of(lead["starts_at"], lang), times=either([clock(x["starts_at"], lang) for x in spoken], lang),
         )
+        s.offer = (offer, spoken)
         raise _Spoken(" ".join([*notes, offer]))
 
     async def _t_propose_appointment(self, s: Session, a: Any, out: Turn) -> dict[str, Any]:
@@ -657,7 +837,8 @@ class Engine:
         appt = (by["CHECKED_IN"] or by["BOOKED"] or by["COMPLETED"])[0]
         q = await self.his.get(f"/queue/status/{appt['appointment_id']}", journey_id=s.journey_id)
         key = {"BOOKED": "queue_booked", "CHECKED_IN": "queue_wait", "COMPLETED": "queue_done"}[q["status"]]
-        raise _Spoken(say(key, s.language, token=q["token_number"], ahead=q["patients_ahead"]))
+        words = say(key, s.language, token=q["token_number"], ahead=q["patients_ahead"])
+        raise _Spoken(words) if key == "queue_done" else self._finished(s, words)  # queue_done asks its own question
 
     async def _own(self, s: Session, what: str) -> dict[str, Any]:
         j = await self.his.get(f"/journeys/{s.journey_id}")
@@ -670,9 +851,9 @@ class Engine:
     async def _t_bill_status(self, s: Session, a: Any, out: Turn) -> dict[str, Any]:
         b = await self._own(s, "billing")
         if not b["total_due_inr"]:
-            raise _Spoken(say("bills_none", s.language))
+            raise self._finished(s, say("bills_none", s.language))
         items = ", ".join(f"{x['description']} {x['amount_inr']}" for x in b["bills"] if x["status"] == "DUE")
-        raise _Spoken(say("bills_due", s.language, total=b["total_due_inr"], items=items))
+        raise self._finished(s, say("bills_due", s.language, total=b["total_due_inr"], items=items))
 
     async def _t_report_status(self, s: Session, a: Any, out: Turn) -> dict[str, Any]:
         rows = (await self._own(s, "reports"))["reports"]
@@ -682,7 +863,7 @@ class Engine:
         lines = [
             say("report_ready" if r["status"] == "READY" else "report_wait", s.language, name=r["name"]) for r in rows
         ]
-        raise _Spoken(stop.join([*lines, say("report_tail", s.language)]))
+        raise self._finished(s, stop.join([*lines, say("report_tail", s.language)]))
 
     async def _t_prep_guide(self, s: Session, a: Any, out: Turn) -> dict[str, Any]:
         guide = prep_guides().get(str(a.procedure))
@@ -690,7 +871,7 @@ class Engine:
             raise _Spoken(say("unknown", s.language))
         out.citations.append(guide.doc_id)
         text = guide.text_hi if s.language == "hi" and guide.text_hi else guide.text
-        raise _Spoken(say("prep", s.language, title=guide.title, text=text))
+        raise self._finished(s, say("prep", s.language, title=guide.title, text=text))
 
     async def _t_search_knowledge(self, s: Session, a: Any, out: Turn) -> dict[str, Any]:
         try:
@@ -707,8 +888,17 @@ class Engine:
         out.citations.clear()
         raise _Spoken(say("unknown", s.language))
 
+    async def _t_finish_call(self, s: Session, a: Any, out: Turn) -> dict[str, Any]:
+        raise self._goodbye(s, out) if s.wrapping else self._finished(s)
+
     async def _t_request_staff(self, s: Session, a: Any, out: Turn) -> dict[str, Any]:
         """The LLM can only add an escalation. There is no tool to close or lower one."""
+        if a.urgency == "URGENT" and s.heart_routine and a.reason in _HEART_REASONS and not out.pushed_back:
+            out.pushed_back = True  # once per turn; a second call goes through
+            return {
+                "error": "The caller was asked directly and said they have no chest pain, dizziness or trouble breathing now. "
+                "Call this again only if their latest words describe a symptom or danger. Otherwise help with the visit."
+            }
         try:
             r = await self.his.post(
                 "/escalations/handoff", journey_id=s.journey_id, reason=a.reason, urgency=a.urgency

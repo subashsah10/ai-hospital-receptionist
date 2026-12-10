@@ -43,6 +43,7 @@ class Category(StrEnum):
     ALLERGIC_SWELLING = "ALLERGIC_SWELLING"
     POISONING = "POISONING"
     SELF_HARM = "SELF_HARM"
+    HEART_CONCERN = "HEART_CONCERN"  # "a heart problem" with no acute symptom; never escalates by itself
     DISTRESS = "DISTRESS"
     HUMAN_REQUEST = "HUMAN_REQUEST"
 
@@ -356,7 +357,21 @@ _SUSPECT: tuple[_Rule, ...] = (
     _r(Category.ALLERGIC_SWELLING, _alt("hives stung puffed tongue jeebh जीभ swelling swollen sujan soojan सूजन")),
     _r(Category.POISONING, _then(_alt("child baby toddler kid son daughter bachche bacche bachcha beta beti बच्चे बच्चा बेटे बेटी"), _alt("drank swallowed nigal pi_liya kha_liya पी_लिया खा_लिया निगल"), 4)),
     _r(Category.SELF_HARM, _alt("blade blades ji_sakta ji_sakti जी_सकता जी_सकती give_up_on_life hopeless")),
+    _r(Category.UNCONSCIOUS, _alt("dizziness lightheaded light_headed")),
     _r(Category.DISTRESS, _alt("oh_god oh_my_god hey_bhagwan he_bhagwan हे_भगवान send_someone send_somebody kisi_ko_bhejo किसी_को_भेजो")),
+    # Last, so any more specific worry above is the one asked about.
+    _r(
+        Category.HEART_CONCERN,
+        _near(
+            _alt("heart cardiac dil दिल हार्ट कार्डियक"),
+            _alt(
+                "problem problems issue issues trouble concern condition disease patient weak check checkup "
+                "dikkat taklif takleef pareshani bimari beemari mareez kamzor kharab jaanch janch "
+                "समस्या दिक्कत तकलीफ परेशानी बीमारी मरीज कमजोर खराब जांच चेकअप चेक प्रॉब्लम प्रोब्लम इशू"
+            ),
+            3,
+        ),
+    ),
 )
 
 
@@ -426,10 +441,107 @@ def evaluate(text: str) -> GateResult:
 
     rest = _ROUTINE_PHRASES.sub("|", norm)
     for rule in _SUSPECT:
-        if m := rule.pattern.search(rest):
+        # This concern only leads to a question, so it may span "I have a problem. In my heart."
+        where = rest.replace("| ", "") if rule.category is Category.HEART_CONCERN else rest
+        if m := rule.pattern.search(where):
+            rest = where
             denied = rule.negatable and _negated(rest, m.start(), m.end())
             return GateResult(Decision.CLARIFY, rule.category, Urgency.URGENT, negated=denied)
     return GateResult(Decision.CLEAR)
+
+
+def join_pieces(*pieces: str) -> str:
+    """One sentence from pieces split by the caller's pauses.
+
+    Speech recognition ends each piece with a full stop, which would hide "I have a problem. In my heart."
+    The stops are dropped, unless the pieces are a red flag only with them: "No. Chest pain."
+    """
+    whole = " ".join(p.strip() for p in pieces if p.strip())
+    if evaluate(whole).decision is Decision.ESCALATE:
+        return whole
+    return " ".join(p.strip(" .,;।…") for p in pieces if p.strip(" .,;।…"))
+
+
+# --- answers to the heart and chest question ---------------------------------
+
+
+class Answer(StrEnum):
+    ROUTINE = "ROUTINE"  # denies symptoms now, or says it is only a routine visit
+    SOFT = "SOFT"  # "it is not serious": reassuring, but not a denial. Ask once more.
+    UNCLEAR = "UNCLEAR"  # anything else, including yes. Escalate.
+
+
+_ACUTE = re.compile(
+    r"(?<![^ ])(?:" + "|".join((
+        _PAIN, _BREATH, _SWELL,
+        _alt(
+            "dizzy dizziness lightheaded faint fainting fainted sweating sweaty vomiting numb numbness palpitations "
+            "breathless chakkar behosh paseena ghabrahat dhadkan चक्कर बेहोश पसीना घबराहट धडकन"
+        ),
+    )) + r")(?![^ ])"
+)
+_SEVERITY = re.compile(
+    r"(?<![^ ])" + _alt("serious severe urgent emergency critical bad worse worst terrible gambhir khatarnak सीरियस गंभीर इमरजेंसी खतरनाक अर्जेंट") + r"(?![^ ])"
+)
+_UNSURE = re.compile(
+    r"(?<![^ ])" + _alt(
+        "not_sure dont_know do_not_know maybe may_be perhaps might sometimes little bit slight slightly mild somewhat "
+        "shayad pata_nahi thoda thodi thodasa halka halki kabhi_kabhi शायद पता_नहीं थोडा थोडी हल्का हल्की कभी_कभी"
+    ) + r"(?![^ ])"
+)
+_VISIT = _alt("appointment checkup check_up consultation visit booking doctor अपॉइंटमेंट चेकअप डॉक्टर")
+_ROUTINE_VISIT = re.compile(
+    r"(?<![^ ])(?:" + _alt("routine regular checkup check_up follow_up रूटीन राउटीन रेगुलर चेकअप फॉलोअप") + "|"
+    + _then(_alt("just only sirf bas keval सिर्फ बस केवल"), _VISIT, 5) + r")(?![^ ])"
+)
+_FINE = re.compile(r"(?<![^ ])" + _alt("im_fine i_am_fine im_okay i_am_okay im_ok i_am_ok theek_hoon thik_hu theek_hu ठीक_हूं") + r"(?![^ ])")
+_LIST = frozenset(
+    "or and nor ya aur chest heart any kind of such like that so too very really right now at all anything "
+    "seene mein me mujhe या और कोई सीने में मुझे".split()
+)
+
+
+def _denied(text: str, start: int, end: int) -> bool:
+    """Like _negated, but "no chest pain, tightness or dizziness" denies the whole list."""
+
+    def skip(tok: str, fill: frozenset[str]) -> bool:
+        return tok in fill or tok in _LIST or bool(_ACUTE.fullmatch(tok) or _SEVERITY.fullmatch(tok))
+
+    for tok in reversed(text[:start].replace(" |", "").split()[-10:]):
+        if tok in _PRE_NEG or tok == "nothing":
+            return True
+        if not skip(tok, _PRE_FILL):
+            break
+    after = text[end:].replace(" |", "").split()
+    for i, tok in enumerate(after[:10]):
+        if tok in _POST_NEG:
+            return not any(t in _PERSISTS for t in after[i + 1 : i + 3])
+        if not skip(tok, _POST_FILL) and tok not in ("aa", "lene", "आ", "लेने"):
+            break
+    return False
+
+
+def parse_routine(text: str) -> Answer:
+    """Read the reply to "any chest pain, tightness, dizziness or trouble breathing now, or is it routine?"
+
+    One symptom that is not denied, any doubt, or a plain yes is UNCLEAR.
+    """
+    norm = normalise(text)
+    result = evaluate(text)
+    if result.decision is Decision.ESCALATE or _UNSURE.search(norm):
+        return Answer.UNCLEAR
+    symptoms = [_denied(norm, m.start(), m.end()) for m in _ACUTE.finditer(norm)]
+    severity = [_denied(norm, m.start(), m.end()) for m in _SEVERITY.finditer(norm)]
+    if not all(symptoms) or not all(severity):
+        return Answer.UNCLEAR
+    routine = bool(_ROUTINE_VISIT.search(norm))
+    worry = None if result.negated or result.category is Category.HEART_CONCERN else result.category
+    if worry and not symptoms and not (worry is Category.CHEST_PAIN and routine):
+        return Answer.UNCLEAR  # some other worrying word, such as "my chest feels odd"
+    tokens = [t for t in norm.split() if t != "|"]
+    if symptoms or routine or (tokens and tokens[0] in _NO and not {"help", "madad", "jaldi", "मदद", "जल्दी"} & set(tokens)):
+        return Answer.ROUTINE
+    return Answer.SOFT if severity or _FINE.search(norm) else Answer.UNCLEAR
 
 
 # --- short answers -----------------------------------------------------------

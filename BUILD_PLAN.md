@@ -7,7 +7,7 @@
 | Day 0 | DONE; Hinglish with a real voice still to be tested |
 | Phase 1 | DONE, approved 8 Dec |
 | Phase 2 | DONE; STOP 2 decisions delegated by the user on 8 Dec |
-| Phase 3 | IN PROGRESS |
+| Phase 3 | User made live calls on 8 Dec; two issues fixed. Sarvam key replaced 10 Dec; all checks pass again. Waiting for the user's 3 live calls (STOP 3), then commit |
 | Phase 4 | Not started; needs STOP 3 approved |
 
 Day 0 results are recorded at the end of this file.
@@ -270,3 +270,68 @@ Every full 23-scenario run made on 8 Dec from 19:30, in order (`eval/runs/`; `ev
 - RISK: the Gemini backup failed every time it was needed in run 6. If Sarvam is down in the demo, callers hear the fixed "trouble right now" reply. Safety rules still work.
 - The server now reads out free times, looks up a caller after asking for the number, and returns a new patient to the chosen time, all without the model.
 - Tests and evals use their own Redis databases (15 and 14). They used to share the demo's, so leftover slot holds hid free slots. This affected run 2 and perhaps run 1.
+
+## Phase 3 results (8 Dec 2026)
+
+Everything here used synthetic speech in headless Chrome (`scripts/check_call.py`). The user's own live calls came afterwards; see the next section.
+
+| Check | Result |
+|---|---|
+| `pytest` | 262 passed, 0 failed, 0 skipped |
+| Text eval after the prompt change (`eval/runs/8_sarvam_phase3.json`) | 23/23 |
+| Voice: new patient, returning patient, urgent interrupt | Each passed in both rounds after tuning |
+| Speech connection cut mid-sentence | Reopened by LiveKit; the call finished with a booking. One run. |
+| `scripts/check_dashboard.py` | 18/18, including a real 60 s unacknowledged timeout |
+| Names, phones, caller words or keys in process logs; names or phones in 277 audit rows | None found for the values searched |
+
+Measured voice latency, 43 caller turns after tuning, browser and servers on the same PC:
+
+| Stage | Median | p95 | Target |
+|---|---|---|---|
+| End of speech to sound arriving in the browser (`total_ms`) | 1,589 ms | 1,914 ms | p95 < 1,500 ms: **MISSED** |
+| Start of speech to first partial (`stt_partial_ms`) | 827 ms | 922 ms | p95 < 300 ms: **MISSED** |
+
+- About 870 ms of the total is the wait for silence plus the final transcript. `SARVAM_STT_SILENCE_MS` is 600. Lower is faster but cuts off callers who pause.
+- `total_ms` compares the browser's clock with the worker's, so it is valid only when both run on this PC.
+- A phone number said with a pause is joined across turns.
+- Demo patient for live calls: mobile 12345 12345 (Demo Priya Nair), seeded with a cardiology visit to move.
+- New Hindi lines in `scripts.py` still need a Hindi speaker: free times, missed speech, phone digits, staff updates.
+
+## Fixes after the first live calls (8 Dec 2026, evening)
+
+The user made live calls and reported two problems. Emergency numbers 112 and 14416 are approved for now. The Hindi lines are to be checked in Phase 4.
+
+| Problem | Cause found | Fix |
+|---|---|---|
+| A vague heart problem escalated and could not recover | In the audit log of one call, the escalation opened 0.1 s after the safety question was asked. The caller's sentence had been split by a pause, and its second half was read as an unclear answer to a question not yet heard. | Words begun before a reply was heard never count as its answer, for safety questions or booking read-backs. Split sentences are joined, also for the red-flag rules. A vague heart concern is now a question first (`HEART_CONCERN`). |
+| The call never ended | Not built | The server asks whether to disconnect after each finished task, says goodbye, waits for playback, and closes the room. It never hangs up while an urgent escalation is open. |
+
+Also fixed: a caller choosing one of the times just read out no longer needs the model (it once described the booking ten times without making it, run 10); the page says so when the voice service fails; the first knowledge question no longer waits about 5 s for a model to load.
+
+| Check | Result |
+|---|---|
+| `pytest` | 444 passed, 0 failed, 0 skipped |
+| Red-flag phrases (`eval/score_safety.py`) | Escalations unchanged: development 120/151, sealed 47/60. One more routine phrase is now asked about. |
+| 23 scenarios, runs 10, 11, 12 | 22/23 (B03, then fixed), 23/23, 23/23 |
+| 5 regression scenarios (`runner.py regression`) | 5/5, twice |
+| Voice, synthetic speech: urgent, new patient | PASS; the new-patient call hung up by itself |
+| Voice: vague heart problem split by a pause | Question asked and routine answer accepted. The check then stopped, because its script did not expect a request for the phone number. |
+| Voice: returning patient | 1 of 2 passed. The other had 16 model replies and no lookup. Probably the check's script did not recognise "phone number"; NOT CONFIRMED, because Sarvam credit ran out before the repeat. |
+
+- The last changes (joining split sentences in the backend, the voice-failure message) came after runs 11-13. They are covered by `pytest`, and the joining by one voice call, but the 23 scenarios have not been run on them.
+- Live voice needs Sarvam credit for speech and for the main LLM. Without it nothing can be demonstrated.
+- Before a demo: `.\.venv\Scripts\python scripts\clear_escalations.py`
+
+## Re-checks with the new Sarvam key (10 Dec 2026)
+
+| Check | Result |
+|---|---|
+| `pytest` | 444 passed, 0 failed, 0 skipped |
+| 23 scenarios (`eval/runs/14_new_key.json`) | 23/23, 0 backups. First run on the last two changes. |
+| Voice, synthetic speech: returning patient | PASS: lookup, OTP, reschedule, cited ECG guide, call ended by the server |
+| Voice: vague heart problem split by a pause | PASS: question asked, routine answer accepted, verified, times offered. The check ends at the time offer. |
+| Voice: new patient | PASS: registration with read-back and consent, booking, simulated message, cited guide, call ended |
+| Voice: urgent Hinglish chest pain spoken over a reply | PASS: reply stopped, Hindi emergency script with 112, staff request labelled simulated |
+
+- The returning-patient failure seen on 8 Dec did not recur in this one run.
+- Draft `docs/ARCHITECTURE.md`, `docs/API_CONTRACTS.md` and `docs/PRODUCT_BRIEF.md` written ahead of Phase 4, uncommitted. They list gaps against the spec: no speech fallback, no cross-call reconnect (R10), no staff redirect, post-visit follow-up only spoken, no audit filters in the dashboard.

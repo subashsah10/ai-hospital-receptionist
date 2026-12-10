@@ -39,9 +39,46 @@ T: dict[str, dict[str, str]] = {
         "en": f"A staff member has seen your request. This demo cannot connect the call. If this is an emergency, please call {EMERGENCY_NUMBER} now.",
         "hi": f"एक स्टाफ सदस्य ने आपकी सूचना देख ली है। इस डेमो में कॉल जोड़ी नहीं जा सकती। अगर इमरजेंसी है तो कृपया अभी {EMERGENCY_NUMBER} पर कॉल करें।",
     },
+    "staff_closed": {
+        "en": "Our staff have reviewed your request. What can I help you with now?",
+        "hi": "हमारे स्टाफ ने आपकी सूचना देख ली है। अब मैं आपकी क्या मदद करूं?",
+    },
+    "human_ack": {
+        "en": "The front desk has seen your request. This demo cannot connect the call, so I can keep helping you here.",
+        "hi": "फ्रंट डेस्क ने आपका अनुरोध देख लिया है। इस डेमो में कॉल जोड़ी नहीं जा सकती, इसलिए मैं यहां मदद कर सकती हूं।",
+    },
+    "missed": {"en": "Sorry, I missed that. Could you say it again?", "hi": "माफ कीजिए, मैं सुन नहीं पाई। क्या आप फिर से कहेंगे?"},
     "clarify": {
         "en": "Before we continue, I need to check. Is anyone having {symptom} right now? Please say yes or no.",
         "hi": "आगे बढ़ने से पहले मुझे पूछना है। क्या अभी किसी को {symptom} है? कृपया हां या नहीं कहें।",
+    },
+    "clarify_heart": {
+        "en": "I can help with that. First, a quick safety check. Is anyone having chest pain, tightness, dizziness or trouble breathing right now? Say yes if so, or say routine if you only need an appointment.",
+        "hi": "मैं मदद कर सकती हूं। पहले एक जरूरी सवाल। क्या अभी किसी को सीने में दर्द, जकड़न, चक्कर या सांस लेने में तकलीफ है? अगर है तो हां कहें, और अगर सिर्फ अपॉइंटमेंट चाहिए तो रूटीन कहें।",
+    },
+    "clarify_heart_again": {
+        "en": "I want to be sure you are safe. Is anyone having chest pain, tightness, dizziness or trouble breathing right now? Please say yes or no.",
+        "hi": "मैं पक्का करना चाहती हूं कि आप सुरक्षित हैं। क्या अभी किसी को सीने में दर्द, जकड़न, चक्कर या सांस लेने में तकलीफ है? कृपया हां या नहीं कहें।",
+    },
+    "wrap_up": {
+        "en": "Has your problem been resolved? Would you like me to disconnect the call, or is there anything else I can help with?",
+        "hi": "क्या आपकी समस्या हल हो गई? क्या मैं कॉल काट दूं, या आपको और कोई मदद चाहिए?",
+    },
+    "wrap_up_short": {
+        "en": "Shall I disconnect the call, or is there anything else I can help with?",
+        "hi": "क्या मैं कॉल काट दूं, या आपको और कोई मदद चाहिए?",
+    },
+    "confirm_end": {
+        "en": "All right. Shall I disconnect the call now? Please say yes or no.",
+        "hi": "ठीक है। क्या मैं अब कॉल काट दूं? कृपया हां या नहीं कहें।",
+    },
+    "confirm_end_unfinished": {
+        "en": "We have not finished, so I have not saved or booked that. Shall I disconnect the call? Please say yes or no.",
+        "hi": "अभी काम पूरा नहीं हुआ है, इसलिए मैंने यह सेव या बुक नहीं किया है। क्या मैं कॉल काट दूं? कृपया हां या नहीं कहें।",
+    },
+    "goodbye": {
+        "en": "Thank you for calling. Take care. Goodbye.",
+        "hi": "कॉल करने के लिए धन्यवाद। अपना ख्याल रखिए। नमस्ते।",
     },
     "continue": {"en": "What can I help you with?", "hi": "बताइए, मैं क्या मदद करूं?"},
     "clarified": {"en": "Thank you for telling me.", "hi": "बताने के लिए धन्यवाद।"},
@@ -62,6 +99,11 @@ T: dict[str, dict[str, str]] = {
         "hi": "मेरे पास इसकी स्वीकृत जानकारी नहीं है, इसलिए मैं अंदाजा नहीं लगाऊंगी। क्या मैं फ्रंट डेस्क से पूछूं?",
     },
     "ask_phone": {"en": "Please tell me your ten-digit mobile number.", "hi": "कृपया अपना दस अंकों का मोबाइल नंबर बताइए।"},
+    "phone_more": {"en": "Go on, please tell me the remaining digits.", "hi": "जी, बाकी अंक भी बताइए।"},
+    "phone_again": {
+        "en": "Sorry, I did not get ten digits. Please say the whole mobile number again.",
+        "hi": "माफ कीजिए, मुझे दस अंक नहीं मिले। कृपया पूरा मोबाइल नंबर फिर से बताइए।",
+    },
     "otp_sent": {
         "en": "I found a record. I have sent a simulated verification code. Please type it in the box on your screen. Do not say it aloud.",
         "hi": "मुझे रिकॉर्ड मिला है। मैंने एक सिम्युलेटेड वेरिफिकेशन कोड भेजा है। कृपया उसे स्क्रीन पर बॉक्स में टाइप करें। उसे बोलें नहीं।",
@@ -130,8 +172,8 @@ T: dict[str, dict[str, str]] = {
         "en": "I am sorry, that time was just taken, so nothing has been booked or changed. Shall I look for another time?",
         "hi": "माफ कीजिए, वह समय अभी किसी और ने ले लिया, इसलिए कुछ बुक या बदला नहीं गया है। क्या मैं दूसरा समय देखूं?",
     },
-    "sms_done": {"en": "Done. The simulated message is in the inbox on your screen. Is there anything else?", "hi": "हो गया। सिम्युलेटेड मैसेज आपकी स्क्रीन के इनबॉक्स में है। और कुछ मदद चाहिए?"},
-    "sms_no": {"en": "All right, I will not send a message. Is there anything else?", "hi": "ठीक है, मैं मैसेज नहीं भेजूंगी। और कुछ मदद चाहिए?"},
+    "sms_done": {"en": "Done. The simulated message is in the inbox on your screen.", "hi": "हो गया। सिम्युलेटेड मैसेज आपकी स्क्रीन के इनबॉक्स में है।"},
+    "sms_no": {"en": "All right, I will not send a message.", "hi": "ठीक है, मैं मैसेज नहीं भेजूंगी।"},
     "his_down": {
         "en": "I am sorry, I could not confirm that with the hospital system, so please do not treat it as done. Shall I try again or ask the front desk to help?",
         "hi": "माफ कीजिए, मैं अस्पताल के सिस्टम से इसकी पुष्टि नहीं कर पाई, इसलिए इसे पूरा न मानें। क्या मैं फिर कोशिश करूं या फ्रंट डेस्क से मदद मांगूं?",
@@ -160,6 +202,7 @@ T: dict[str, dict[str, str]] = {
 }
 
 SYMPTOM = {
+    "HEART_CONCERN": ("chest pain or trouble breathing", "सीने में दर्द या सांस लेने में तकलीफ"),
     "CHEST_PAIN": ("chest pain", "सीने में दर्द"),
     "BREATHING": ("trouble breathing", "सांस लेने में तकलीफ"),
     "STROKE": ("sudden weakness, numbness or trouble speaking", "अचानक कमजोरी, सुन्नपन या बोलने में दिक्कत"),

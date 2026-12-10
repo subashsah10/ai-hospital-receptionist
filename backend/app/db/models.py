@@ -74,6 +74,8 @@ class Journey(Base):
     safety_state: Mapped[str] = mapped_column(String(16), default=SafetyState.NONE)
     safety_category: Mapped[str | None] = mapped_column(String(40))
     safety_since: Mapped[datetime | None]
+    clarify_count: Mapped[int] = mapped_column(default=0, server_default="0")  # times the current question was asked
+    routine_confirmed_at: Mapped[datetime | None]  # caller said their heart concern is routine
     created_at: Mapped[datetime] = _now()
     language: Mapped[str] = mapped_column(String(8), default="en-IN", server_default="en-IN")
     __mapper_args__ = {"version_id_col": version}

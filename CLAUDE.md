@@ -20,13 +20,20 @@ Voice-first hospital receptionist for Code Red '26. Read `PROJECT_SPEC.md` for t
 
 ```powershell
 . .\scripts\env.ps1
-docker compose up -d
+.\scripts\stack.ps1                                     # whole demo, one window per part
 .\.venv\Scripts\python -m pytest backend\tests -v
+.\.venv\Scripts\python eval\runner.py                   # 23 scenarios; leave a minute between runs
+.\.venv\Scripts\python eval\runner.py regression        # problems found in live calls
+.\.venv\Scripts\python scripts\check_call.py new        # or returning, urgent, heart; uses Sarvam credit, so ask first
+.\.venv\Scripts\python scripts\clear_escalations.py    # before a demo
+.\.venv\Scripts\python scripts\check_dashboard.py
 ```
 
 ## Rules that must not break
 
 - `red_flag_gate.py` is deterministic and runs on every transcript chunk, partials included, before any LLM or tool call, and again before a booking commits.
+- Words the caller began before our reply was played never answer it: not a safety question, not a read-back.
+- The server never hangs up while an urgent escalation is open.
 - The LLM may propose a booking but never confirm it. Confirmation is a server-side pending action tied to the exact patient, slot, doctor and time.
 - Lock order: journey, then appointment, then slots by ascending ID. Creating an escalation locks the journey too.
 - Postgres guarantees slot correctness. Code must be booking-safe with Redis down.

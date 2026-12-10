@@ -12,15 +12,29 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import audit
 from app.config import get_settings
-from app.db.models import Actor, Escalation, Journey, PendingAction, SafetyState
+from app.db.models import Actor, Escalation, Journey, PendingAction, SafetyState, Stage
 from app.safety.pii_masker import mask_text
-from app.safety.red_flag_gate import Decision, GateResult, Urgency, evaluate, parse_yes_no
+from app.safety.red_flag_gate import Answer, Category, Decision, GateResult, Urgency, evaluate, parse_routine, parse_yes_no
 
 from .errors import HISError
 
 
+MAX_ASKS = 3  # the question, plus at most two repeats
+ROUTINE_FOR = timedelta(minutes=30)
+_ROUTINE_ALLOWED = (Category.HEART_CONCERN, Category.CHEST_PAIN)
+
+
 def now() -> datetime:
     return datetime.now(UTC)
+
+
+def gate(journey: Journey, text: str) -> GateResult:
+    """The rules, without asking again about a heart concern the caller has already called routine."""
+    result = evaluate(text)
+    said = journey.routine_confirmed_at
+    if result.category is Category.HEART_CONCERN and said and now() - said < ROUTINE_FOR:
+        return GateResult(Decision.CLEAR)
+    return result
 
 
 async def lock_journey(db: AsyncSession, journey_id: uuid.UUID) -> Journey:
@@ -48,13 +62,37 @@ async def assert_mutations_allowed(db: AsyncSession, journey: Journey) -> None:
         raise HISError(423, "SAFETY_CHECK_IN_PROGRESS")
 
 
-async def invalidate_pending(db: AsyncSession, journey_id: uuid.UUID) -> None:
-    for action in await db.scalars(
-        select(PendingAction).where(
-            PendingAction.journey_id == journey_id, PendingAction.status.in_(("PROPOSED", "CONFIRMED"))
+async def invalidate_pending(db: AsyncSession, journey_id: uuid.UUID) -> int:
+    live = (
+        await db.scalars(
+            select(PendingAction).where(
+                PendingAction.journey_id == journey_id, PendingAction.status.in_(("PROPOSED", "CONFIRMED"))
+            )
         )
-    ):
+    ).all()
+    for action in live:
         action.status = "INVALIDATED"
+    return len(live)
+
+
+_DOING = {
+    Stage.INBOUND_TRIAGE: "at the start of the call",
+    Stage.VERIFYING_OR_REGISTERING: "while being identified",
+    Stage.PRE_VISIT_INTAKE: "after being identified, before choosing a time",
+    Stage.APPOINTMENT_ORCHESTRATION: "while choosing an appointment",
+    Stage.CONFIRMED_AND_PREPPED: "with an appointment already booked",
+    Stage.IN_HOSPITAL_COORDINATION: "while checked in at the hospital",
+    Stage.POST_VISIT_FOLLOWUP: "after a completed visit",
+}
+
+
+def _summary(journey: Journey, stopped: int) -> str:
+    """Facts staff can act on. The caller's words are not included."""
+    known = journey.verified_until is not None and journey.verified_until > now()
+    parts = [f"Raised {_DOING[Stage(journey.stage)]}.", "Caller verified." if known else "Caller not identified."]
+    if stopped:
+        parts.append("A booking in progress was stopped; nothing was booked or changed.")
+    return " ".join(parts)
 
 
 async def escalate_locked(
@@ -66,9 +104,10 @@ async def escalate_locked(
             Escalation.journey_id == journey.id, Escalation.urgency == urgency, Escalation.status != "CLOSED"
         )
     )
+    stopped = 0
     if urgency is Urgency.URGENT:
         journey.safety_state, journey.safety_category, journey.safety_since = SafetyState.NONE, None, None
-        await invalidate_pending(db, journey.id)
+        stopped = await invalidate_pending(db, journey.id)
     if existing:
         audit.record(db, "ESCALATION_REPEATED", actor, journey.id, escalation_id=existing.id, reason=reason)
         return existing
@@ -77,7 +116,7 @@ async def escalate_locked(
         journey_id=journey.id,
         reason=reason,
         urgency=urgency,
-        summary=mask_text(summary or f"Reason {reason}. Journey stage {journey.stage}.")[:500],
+        summary=mask_text(summary or _summary(journey, stopped))[:500],
         status="OPEN",
         ack_deadline=now() + timedelta(seconds=get_settings().escalation_ack_timeout_s),
     )
@@ -90,9 +129,13 @@ async def escalate_locked(
 
 
 async def process_utterance(
-    db: AsyncSession, journey_id: uuid.UUID, text: str, is_partial: bool
+    db: AsyncSession, journey_id: uuid.UUID, text: str, is_partial: bool, heard_question: bool = True
 ) -> tuple[GateResult, Escalation | None]:
-    """Run the gate on one transcript chunk and apply its result. Commits."""
+    """Run the gate on one transcript chunk and apply its result. Commits.
+
+    heard_question is False when the caller began these words before our question was
+    played. They cannot be an answer to it, so it is asked again.
+    """
     result = evaluate(text)
     urgent = result.decision is Decision.ESCALATE and result.urgency is Urgency.URGENT
     if is_partial and not urgent:
@@ -100,6 +143,7 @@ async def process_utterance(
 
     journey = await lock_journey(db, journey_id)
     state = journey.safety_state
+    result = gate(journey, text)
     esc: Escalation | None = None
     rule = Actor.DETERMINISTIC_RULE
 
@@ -112,33 +156,56 @@ async def process_utterance(
         # Asking for a person while a red flag is unresolved is urgent.
         urgency = Urgency.URGENT if state != SafetyState.NONE else result.urgency
         esc = await escalate_locked(db, journey, result.category, urgency, rule)
-    elif state == SafetyState.CLARIFYING and result.negated:
-        _release(db, journey)  # a second explicit denial: "no, I don't have chest pain"
-        result = GateResult(Decision.CLEAR)
     elif state == SafetyState.CLARIFYING:
-        if parse_yes_no(text) is False:
+        category = journey.safety_category
+        answer = _read_answer(category, text, result) if heard_question else Answer.SOFT
+        if answer is Answer.ROUTINE:
             _release(db, journey)
+            result = GateResult(Decision.CLEAR)
+        elif answer is Answer.SOFT and journey.clarify_count < MAX_ASKS:
+            journey.clarify_count += 1
+            journey.safety_since = now()
+            audit.record(db, "SAFETY_CLARIFY", rule, journey_id, category=category, count=journey.clarify_count)
+            result = GateResult(Decision.CLARIFY, Category(category), Urgency.URGENT)
         else:
-            category = journey.safety_category
             esc = await escalate_locked(db, journey, category, Urgency.URGENT, rule)
-            result = GateResult(Decision.ESCALATE, category, Urgency.URGENT)
+            result = GateResult(Decision.ESCALATE, Category(category), Urgency.URGENT)
     elif state == SafetyState.HOLD or result.decision is Decision.CLARIFY:
         # Negated, or the final dropped what the partial heard. Ask directly.
         category = result.category or journey.safety_category
         journey.safety_state = SafetyState.CLARIFYING
-        journey.safety_category, journey.safety_since = category, now()
-        audit.record(db, "SAFETY_CLARIFY", rule, journey_id, category=category)
-        result = GateResult(Decision.CLARIFY, category, Urgency.URGENT)
+        journey.safety_category, journey.safety_since, journey.clarify_count = category, now(), 1
+        audit.record(db, "SAFETY_CLARIFY", rule, journey_id, category=category, count=1)
+        result = GateResult(Decision.CLARIFY, Category(category), Urgency.URGENT)
 
     await db.commit()
     return result, esc
 
 
+def _read_answer(category: str, text: str, result: GateResult) -> Answer:
+    if parse_yes_no(text) is False:
+        return Answer.ROUTINE
+    if category in _ROUTINE_ALLOWED:
+        answer = parse_routine(text)
+        if answer is Answer.UNCLEAR and category == Category.HEART_CONCERN and _only_repeats(text, result):
+            return Answer.SOFT
+        return answer
+    return Answer.ROUTINE if result.negated else Answer.UNCLEAR  # "no, I am not having a seizure"
+
+
+def _only_repeats(text: str, result: GateResult) -> bool:
+    """ "I told you, I have a heart problem": no symptom, no yes, no doubt. Worth one more question."""
+    return result.category is Category.HEART_CONCERN and parse_routine(f"no {text}") is Answer.ROUTINE
+
+
 def _release(db: AsyncSession, journey: Journey) -> None:
+    if journey.safety_category in _ROUTINE_ALLOWED:
+        journey.routine_confirmed_at = now()
     audit.record(
         db, "SAFETY_CLARIFIED_NEGATIVE", Actor.DETERMINISTIC_RULE, journey.id, category=journey.safety_category
     )
     journey.safety_state, journey.safety_category, journey.safety_since = SafetyState.NONE, None, None
+    journey.clarify_count = 0
 
 
 async def escalate_expired_holds(db: AsyncSession) -> int:

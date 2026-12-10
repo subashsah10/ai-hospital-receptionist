@@ -1,0 +1,29 @@
+@import "tailwindcss";
+
+@theme {
+  --color-page: #f4f6f5;
+  --color-ink: #17211f;
+  --color-soft: #56645f;
+  --color-line: #d5ddd9;
+  --color-brand: #0b6b5d;
+  --color-brand-dark: #084f45;
+  --color-brand-tint: #e0f0ec;
+  --color-alarm: #b3261e;
+  --color-alarm-tint: #fdeceb;
+  --color-warn: #7a4d00;
+  --color-warn-tint: #fff2d6;
+}
+
+body { background: var(--color-page); color: var(--color-ink); font-family: "Segoe UI", "Nirmala UI", system-ui, sans-serif; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: 0.55; }
+:focus-visible { outline: 3px solid var(--color-brand); outline-offset: 2px; }
+dialog::backdrop { background: rgb(23 33 31 / 0.18); }
+
+@layer components {
+  .card { @apply rounded-xl border border-line bg-white p-4; }
+  .btn { @apply rounded-lg bg-brand px-4 py-2 font-semibold text-white hover:bg-brand-dark; }
+  .btn-plain { @apply rounded-lg border border-line bg-white px-3 py-1.5 text-sm font-semibold hover:bg-page; }
+  .tag { @apply inline-block rounded px-2 py-0.5 text-xs font-semibold; }
+  .field { @apply rounded-lg border border-soft bg-white px-3 py-2; }
+}

@@ -29,6 +29,16 @@ class Settings(BaseSettings):
     gemini_rpm: int = 14  # per model; the free tier allowed 15 a minute when checked
     gemini_max_wait_s: float = 2.0  # how long a live caller may wait for quota; evals raise this
 
+    livekit_url: str = "ws://127.0.0.1:7880"
+    livekit_api_key: str = ""
+    livekit_api_secret: SecretStr = SecretStr("")
+    backend_url: str = "http://127.0.0.1:8000"  # used by the voice worker
+    sarvam_stt_url: str = ""  # only to test a dropped connection through a proxy
+    sarvam_stt_stream: Literal["fast", "balanced"] = "fast"
+    sarvam_stt_silence_ms: int = 600  # silence that ends the caller's turn; lower is quicker but cuts off pauses
+    sarvam_tts_model: str = "bulbul:v4-flash"
+    sarvam_tts_speaker: str = "ishita_enhi_customer"  # one voice for English and Hindi
+
     phone_hmac_key: SecretStr = Field(min_length=32)
     otp_hmac_key: SecretStr = Field(min_length=32)
     staff_token: SecretStr = Field(min_length=32)

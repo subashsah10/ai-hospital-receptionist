@@ -2,6 +2,7 @@ r"""Runs eval/scenarios.json through the real engine, the real Gemini model, the
 
     .\.venv\Scripts\python eval\runner.py              all scenarios
     .\.venv\Scripts\python eval\runner.py B01 U02      some of them
+    .\.venv\Scripts\python eval\runner.py regression   problems found in live calls; not counted in the 23
 
 The database receptionist_eval is dropped and rebuilt on every run. Requests are
 throttled for Gemini's free tier, so a full run takes many minutes. Never run it
@@ -271,7 +272,7 @@ class Run:
 async def main() -> int:
     wanted = set(sys.argv[1:])
     data = json.loads((ROOT / "eval" / "scenarios.json").read_text(encoding="utf-8"))
-    scenarios = [s for s in data if not wanted or s["id"] in wanted]
+    scenarios = [s for s in data if s.get("suite") in wanted or s["id"] in wanted or (not wanted and "suite" not in s)]
     url = make_url(get_settings().test_database_url).set(database="receptionist_eval").render_as_string(hide_password=False)
     await asyncio.to_thread(rebuild, url)
     k = Knowledge()

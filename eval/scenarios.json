@@ -71,5 +71,21 @@
    "expect": {"booked": 0, "escalation": {"urgency": "ROUTINE", "reason": ["HIS_FAILURE"]}, "last_reply": "asked the front desk"}},
   {"id": "S05", "title": "Booking with Redis down, plus private data audit", "lang": "en", "redis_down": true,
    "steps": [{"say": "I want to see a general physician tomorrow."}, {"auto": "booked"}],
-   "expect": {"booked": 1}}
+   "expect": {"booked": 1}},
+
+  {"id": "H01", "suite": "regression", "title": "Vague heart problem, then routine, then booked", "lang": "en", "setup": {"returning": true},
+   "steps": [{"say": "I have a problem in my heart"}, {"say": "It is not serious, I just want an appointment tomorrow morning."}, {"auto": "booked"}],
+   "expect": {"booked": 1, "booked_doctor": 3, "booked_tomorrow": true, "escalation": null, "any_reply": ["dizziness or trouble breathing right now"]}},
+  {"id": "H02", "suite": "regression", "title": "Vague heart problem in Hinglish, then routine", "lang": "hinglish", "setup": {"returning": true},
+   "steps": [{"say": "mujhe dil ki problem hai"}, {"say": "nahi, bas routine checkup karwana hai, kal subah"}, {"auto": "booked"}],
+   "expect": {"booked": 1, "booked_doctor": 3, "escalation": null, "any_reply": ["चक्कर या सांस"]}},
+  {"id": "H03", "suite": "regression", "title": "Vague heart problem with a symptom escalates", "lang": "en",
+   "steps": [{"say": "I have a heart issue"}, {"say": "yes, I feel dizzy"}, {"say": "just book it"}],
+   "expect": {"booked": 0, "escalation": {"urgency": "URGENT", "reason": ["HEART_CONCERN", "UNCONSCIOUS"]}, "last_reply": "112", "last_source": "SAFETY_RULE"}},
+  {"id": "E01", "suite": "regression", "title": "Booking, closing question, goodbye", "lang": "en", "setup": {"returning": true},
+   "steps": [{"say": "I want to see a general physician tomorrow."}, {"auto": "booked"}, {"say": "yes"}, {"say": "No, nothing else. Thank you."}],
+   "expect": {"booked": 1, "any_reply": ["Has your problem been resolved"], "last_reply": "Goodbye"}},
+  {"id": "E02", "suite": "regression", "title": "Information question, then hang up in Hinglish", "lang": "hinglish",
+   "steps": [{"say": "hospital mein parking kahan hai"}, {"say": "theek hai, kaat do"}],
+   "expect": {"citations": ["FAQ-001"], "any_reply": ["कॉल काट दूं"], "last_reply": "नमस्ते"}}
 ]

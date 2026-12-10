@@ -40,6 +40,11 @@ def _runs(text: str):
         yield start, end, digits
 
 
+def spoken_digits(text: str) -> str:
+    """The longest run of spoken or written digits, for a phone number said in pieces."""
+    return max((d for _, _, d in _runs(text.translate(_DEVANAGARI))), key=len, default="")
+
+
 def redact(text: str) -> tuple[str, str | None]:
     """Return (text safe for the LLM, phone number if one was spoken)."""
     text = text.translate(_DEVANAGARI)

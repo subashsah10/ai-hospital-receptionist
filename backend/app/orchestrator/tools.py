@@ -85,6 +85,10 @@ class AnswerUnknown(Args):
     """Use when the passages from search_knowledge do not answer the question."""
 
 
+class FinishCall(Args):
+    """The caller says they need nothing more, or wants to hang up. The server asks before it ends the call."""
+
+
 class RequestStaff(Args):
     """Ask hospital staff for help. Use URGENT at once if anyone may be in danger or seriously unwell, even if you are unsure."""
 
@@ -108,6 +112,7 @@ TOOLS: dict[str, type[Args]] = {
     "prep_guide": PrepGuide,
     "search_knowledge": SearchKnowledge,
     "answer_unknown": AnswerUnknown,
+    "finish_call": FinishCall,
     "request_staff": RequestStaff,
 }
 

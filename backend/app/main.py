@@ -52,6 +52,7 @@ def create_app(database_url: str | None = None, redis_url: str | None = None, sw
             his_client, make_llm(declarations()), knowledge, calls.make_recorder(app.state.sessionmaker)
         )
         sweeper = asyncio.create_task(_hold_sweeper(app)) if sweep else None
+        app.state.warm_up = asyncio.create_task(knowledge.warm_up()) if sweep else None
         yield
         if sweeper:
             sweeper.cancel()

@@ -94,6 +94,11 @@ class Knowledge:
         )
         return [Doc(**{**p.payload, "score": round(p.score, 3)}) for p in hits.points]
 
+    @staticmethod
+    async def warm_up() -> None:
+        """Load the embedding model now, not during the first caller's question."""
+        await asyncio.to_thread(_embed, ["warm up"])
+
     async def close(self) -> None:
         await self._client.close()
 

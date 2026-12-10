@@ -27,13 +27,13 @@ from app.db.models import (
     Stage,
     VerificationChallenge,
 )
-from app.safety.red_flag_gate import Decision, Urgency, evaluate, parse_yes_no
+from app.safety.red_flag_gate import Decision, Urgency, parse_yes_no
 from app.security import otp_matches, phone_hmac
 from app.state_machine.journey import move, move_for_identity
 
 from . import faults
 from .errors import HISError
-from .safety_service import assert_mutations_allowed, escalate_locked, invalidate_pending, lock_journey, now
+from .safety_service import assert_mutations_allowed, escalate_locked, gate, invalidate_pending, lock_journey, now
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -232,7 +232,7 @@ async def confirm(db: AsyncSession, journey_id: uuid.UUID, action_id: uuid.UUID,
 
 async def _recheck_safety(db: AsyncSession, journey: Journey, utterance: str) -> None:
     """Gate the newest words again. A red flag commits an escalation and stops the write."""
-    result = evaluate(utterance)
+    result = gate(journey, utterance)
     if result.decision is Decision.CLEAR or result.urgency is Urgency.ROUTINE:
         return
     await escalate_locked(db, journey, result.category, Urgency.URGENT, Actor.DETERMINISTIC_RULE)
@@ -344,7 +344,7 @@ async def book(
 async def _recheck_booking_safety(
     db: AsyncSession, journey: Journey, utterance: str, scope: str, key: str
 ) -> None:
-    result = evaluate(utterance)
+    result = gate(journey, utterance)
     if result.decision is Decision.CLEAR or result.urgency is Urgency.ROUTINE:
         return
     # The escalation is about to commit; do not leave a claimed key with no response.
