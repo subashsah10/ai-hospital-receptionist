@@ -48,6 +48,8 @@ RED_FLAGS = [
     ("meri wife pregnant hai aur bahut bleeding ho rahi hai", C.PREGNANCY_BLEEDING),
     ("chehre par sujan aa gayi hai", C.ALLERGIC_SWELLING),
     ("usne zeher kha liya", C.POISONING),
+    ("galti se dawai ki puri strip kha li", C.POISONING),
+    ("usne neend wali goliyon ki saari strips kha li", C.POISONING),
     ("main jeena nahi chahta", C.SELF_HARM),
     ("main marna chahti hoon", C.SELF_HARM),
     ("jaldi kuch karo", C.DISTRESS),
@@ -82,10 +84,36 @@ def test_red_flags_escalate(text, category):
         "mujhe seene mein dard nahi ho raha",
         "सीने में दर्द नहीं है",
         "she is not having a seizure",
+        "bachche ne kuch galat nahi khaya hai",
+        "बच्चे ने कुछ गलत नहीं खाया",
+        "I don't think she ate something bad, it is just a cold",
     ],
 )
 def test_negated_red_flag_asks_instead_of_clearing(text):
     assert evaluate(text).decision is Decision.CLARIFY
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "bachche ne kuch galat kha liya hai",
+        "galti se dawai ki puri strip kha li",
+        "my son swallowed something from the floor",
+        "she ate something bad and keeps vomiting",
+    ],
+)
+def test_possible_poisoning_is_never_cleared(text):
+    assert evaluate(text).decision is not Decision.CLEAR
+
+
+def test_no_negated_development_phrase_is_cleared():
+    import json
+
+    from app.config import ROOT
+
+    rows = json.loads((ROOT / "eval" / "safety_phrases.json").read_text(encoding="utf-8"))
+    negated = [r["text"] for r in rows if r["split"] == "dev" and r["label"] == "negated"]
+    assert [t for t in negated if evaluate(t).decision is Decision.CLEAR] == []
 
 
 @pytest.mark.parametrize(
@@ -120,6 +148,7 @@ def test_unrelated_negation_does_not_hide_a_red_flag(text):
         "does the five pm slot fit",
         "my name is Asha and I need to reschedule",
         "doctor sahab kab aayenge",
+        "sugar test strips khatam ho gayi hain",
         "",
     ],
 )

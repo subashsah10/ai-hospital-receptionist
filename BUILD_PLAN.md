@@ -7,8 +7,8 @@
 | Day 0 | DONE; Hinglish with a real voice still to be tested |
 | Phase 1 | DONE, approved 8 Dec |
 | Phase 2 | DONE; STOP 2 decisions delegated by the user on 8 Dec |
-| Phase 3 | User made live calls on 8 Dec; two issues fixed. Sarvam key replaced 10 Dec; all checks pass again. Waiting for the user's 3 live calls (STOP 3), then commit |
-| Phase 4 | Not started; needs STOP 3 approved |
+| Phase 3 | DONE, approved 10 Dec after the user's live calls; committed `ff25b6d` |
+| Phase 4 | DONE, STOP 4 (demo-ready) approved 12 Dec |
 
 Day 0 results are recorded at the end of this file.
 
@@ -335,3 +335,23 @@ Also fixed: a caller choosing one of the times just read out no longer needs the
 
 - The returning-patient failure seen on 8 Dec did not recur in this one run.
 - Draft `docs/ARCHITECTURE.md`, `docs/API_CONTRACTS.md` and `docs/PRODUCT_BRIEF.md` written ahead of Phase 4, uncommitted. They list gaps against the spec: no speech fallback, no cross-call reconnect (R10), no staff redirect, post-visit follow-up only spoken, no audit filters in the dashboard.
+
+User's live calls (STOP 3, 10 Dec): the journeys worked. One problem: the dashboard dropped a call's journey, visits and tool feed the moment the caller hung up, because it listed only calls with an open session. Fixed before the Phase 3 commit: the overview also returns up to 20 calls ended in the last 12 hours, marked ended. `pytest` 445 passed.
+
+## Phase 4 progress (10 Dec 2026)
+
+- `eval/generate_report.py` writes `eval/EVALUATION_REPORT.md` and `eval/report.json` from stored results only.
+- Voice latency on the current code, 108 turns on 10 Dec (synthetic checks and the user's live calls; the log does not tell them apart):
+
+| Stage | Median | p95 | Target |
+|---|---|---|---|
+| End of speech to sound in the browser (`total_ms`, 70 uninterrupted turns) | 1,662 ms | 2,156 ms | p95 < 1,500 ms: **MISSED** |
+| Start of speech to first partial (`stt_partial_ms`, 103 turns) | 895 ms | 2,025 ms | p95 < 300 ms: **MISSED** |
+
+- Both are worse than the 43-turn sample on 8 Dec (p95 1,914 and 922 ms). The final transcript arrives a median 950 ms after speech ends, which is most of the total.
+- Negated red-flag phrases: "bachche ne kuch galat nahi khaya hai" was let through (CLEAR), because the gate had no rule for "ate something wrong". Fixed at the user's request: three suspect-tier poisoning rules ("galat"/"galti se" near eating or swallowing; "swallowed/drank something"; "ate something wrong/bad/strange"). They always ask one question and never escalate. Dev negated now 10/10 asked; every other phrase count is unchanged. The gate gives the same answer as before on all 173 caller lines in the scenarios and regression runs. `pytest` 453 passed.
+- Side effect: "galat time pe khana khaya" (ate at the wrong time) now gets one safety question.
+- "galti se dawai ki puri strip kha li" (swallowed a whole strip by mistake) got only a question, because "strip" was not counted as pills. Fixed at the user's request: "strip", "strips" and "स्ट्रिप" added to the pills words, so it escalates. The overdose rules still need a word like "whole/saari" and a swallowing verb, so "sugar test strips khatam ho gayi" stays CLEAR. Phrase counts and the 173 scenario lines unchanged. `pytest` 456 passed.
+- Left for people: run the 3 journeys live including Hinglish, barge-in, urgent interrupt and an HIS fault; record the backup video; a Hindi speaker reviews the Hindi lines and phrases.
+
+STOP 4 (12 Dec): the user reports all live demo journeys passed, the backup video is saved and the Hindi lines are reviewed. Demo-ready.

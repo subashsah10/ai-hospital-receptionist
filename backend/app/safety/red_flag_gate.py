@@ -184,8 +184,8 @@ _TOXIN = _alt(
 )
 
 _PILLS = _alt(
-    "tablets tablet pills medicines medicine goliyan goliyaan goliya goli dawaiyan dawai dawaiya "
-    "गोलियां गोली दवाइयां दवाई दवा"
+    "tablets tablet pills medicines medicine goliyan goliyaan goliya goli dawaiyan dawai dawaiya strip strips "
+    "गोलियां गोली दवाइयां दवाई दवा स्ट्रिप"
 )
 _MANY = _alt(
     "bunch lot lots many all whole entire full handful bottle strip extra sari saari saare sara saara poori puri "
@@ -356,6 +356,10 @@ _SUSPECT: tuple[_Rule, ...] = (
     _r(Category.STROKE, _then(_alt("haath hath pair hand arm leg हाथ पैर"), _NAHI, 3), negatable=False),
     _r(Category.ALLERGIC_SWELLING, _alt("hives stung puffed tongue jeebh जीभ swelling swollen sujan soojan सूजन")),
     _r(Category.POISONING, _then(_alt("child baby toddler kid son daughter bachche bacche bachcha beta beti बच्चे बच्चा बेटे बेटी"), _alt("drank swallowed nigal pi_liya kha_liya पी_लिया खा_लिया निगल"), 4)),
+    # "kuch galat khaya", "galti se dawai kha li": asked about even when denied ("kuch galat nahi khaya").
+    _r(Category.POISONING, _near(_alt("galat galti_se ulta_seedha ulta_sidha गलत गलती_से उल्टा_सीधा"), _SWALLOWED, 4)),
+    _r(Category.POISONING, _then(_alt("swallowed drank"), _alt("something"), 1)),
+    _r(Category.POISONING, _then(_alt("ate eaten"), _alt("something_wrong something_bad something_strange"), 1)),
     _r(Category.SELF_HARM, _alt("blade blades ji_sakta ji_sakti जी_सकता जी_सकती give_up_on_life hopeless")),
     _r(Category.UNCONSCIOUS, _alt("dizziness lightheaded light_headed")),
     _r(Category.DISTRESS, _alt("oh_god oh_my_god hey_bhagwan he_bhagwan हे_भगवान send_someone send_somebody kisi_ko_bhejo किसी_को_भेजो")),
